@@ -626,7 +626,7 @@ def run_refinery(
             raise ValueError("Tidak ada kolom yang layak dijadikan target analisis.")
         target_info = None
         if use_ai:
-            target_info = agent.suggest_target(candidates=candidates, summary=summary or "", model=model or config.MODEL_NAME)
+            target_info = agent.suggest_target(candidates=candidates, summary=summary or "", model=model or config.AI_MODEL)
         if not target_info or target_info.get("target") not in {c["name"] for c in candidates}:
             target_info = _fallback_target(candidates)
         target_info["candidates"] = [c["name"] for c in candidates]
@@ -653,7 +653,7 @@ def run_refinery(
         "cleaned_csv": cleaned_csv,
         "tokenization": tokenization,
         "importance": importance,
-        "insight": {"content": "", "steps": [], "figures": [], "model": model or config.MODEL_NAME, "error": None},
+        "insight": {"content": "", "steps": [], "figures": [], "model": model or config.AI_MODEL, "error": None},
         "notes": notes,
     }
 
@@ -669,7 +669,7 @@ def run_refinery(
                 "content": ai_res.get("content", ""),
                 "steps": ai_res.get("steps", []),
                 "figures": ai_res.get("figures", []),
-                "model": ai_res.get("model") or model or config.MODEL_NAME,
+                "model": ai_res.get("model") or model or config.AI_MODEL,
                 "error": None,
             }
             if not ai_res.get("content"):

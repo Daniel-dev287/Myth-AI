@@ -9,9 +9,10 @@ ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env", override=False)
 
 APP_NAME = "AI Data Analyst"
-BASE_URL = os.getenv("BASE_URL", "http://localhost:20128/v1").rstrip("/")
-API_KEY = os.getenv("API_KEY", "") or os.getenv("OPENROUTER_API_KEY", "")
+BASE_URL = (os.getenv("BASE_URL") or os.getenv("NINE_ROUTER_BASE_URL") or "http://localhost:20128/v1").rstrip("/")
+API_KEY = os.getenv("API_KEY", "") or os.getenv("NINE_ROUTER_API_KEY", "") or os.getenv("OPENROUTER_API_KEY", "")
 MODEL_NAME = os.getenv("MODEL_NAME", "oc/deepseek-v4.1-flash-free")
+AI_MODEL = os.getenv("DATALAB_AI_MODEL", "oc/deepseek-v4.1-flash-free")
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")
 
 DATA_DIR = ROOT / "data"

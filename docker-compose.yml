@@ -68,6 +68,7 @@ services:
       NINE_ROUTER_API_KEY: ${NINE_ROUTER_API_KEY:-}
       OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      DATALAB_AI_MODEL: ${DATALAB_AI_MODEL:-oc/deepseek-v4.1-flash-free}
       JOURNALS_DIR: /app/journals
       WORKPLACE_DIR: /app/workspace
       MAX_ANALYSIS_ROWS: ${MAX_ANALYSIS_ROWS:-100000}

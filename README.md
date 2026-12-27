@@ -29,7 +29,19 @@ myth-ai/
 
 - **Fase 0 (selesai)**: monorepo, scaffold Next.js, Docker Compose, `.env.example`, provider layer.
 - **Fase 1 (selesai)**: engine Python gabungan, orchestrator + tool registry, MySQL schema, RAG jurnal + sitasi, test port + test baru.
-- **Fase 2–5 (berikutnya)**: layanan Auto-ML/Refinery/Laporan via API penuh, UI React lengkap (chat, data, grafik, Auto-ML, Olah Data, Second Brain, laporan, pengaturan), verifikasi klaim, migrasi data lama, rilis LAN.
+- **Fase 2 (selesai)**: layanan API lengkap — grafik otomatis, Auto-ML + model card, Olah Data/Refinery, sandbox Python, laporan DOCX/PDF/MD dengan verifikasi angka, CRUD percakapan + persistensi riwayat chat, penyajian artefak aman.
+- **Fase 3 (selesai)**: UI React lengkap (Myth Chat, Data Lab, Second Brain/Jurnal, Laporan, Pengaturan) dengan proxy BFF `/api/*` → FastAPI, dark mode, dan layout responsif mobile.
+- **Fase berikutnya**: migrasi data lama, rilis LAN/tunnel, penyempurnaan lanjutan.
+
+## UI (Fase 3)
+
+Buka `http://<IP-laptop>:3000`. Semua panggilan browser memakai `/api/...` yang diproksikan server Next.js ke FastAPI (`API_INTERNAL_URL`, default `http://127.0.0.1:8000`) sehingga API tidak perlu diekspos ke LAN.
+
+- **Myth Chat** — pilih model setara (Ollama/9Router/OpenRouter), dataset aktif opsional, riwayat percakapan tersimpan di MySQL, tampilan tool call, artefak, sitasi jurnal, dan badge verifikasi angka.
+- **Data Lab** — unggah/pilih dataset, profil & kualitas data, grafik otomatis, Auto-ML (metrik, perbandingan model, feature importance, model card), Olah Data (pembersihan, CSV bersih, tokenisasi/TF-IDF, insight), sandbox Python, dan pembuat laporan (draf otomatis + unduh PDF/DOCX/MD).
+- **Second Brain** — unggah jurnal PDF/DOCX/TXT/MD, pencarian semantik + kata kunci dengan sitasi halaman, hapus dokumen.
+- **Laporan** — daftar semua laporan, filter dataset, pratinjau markdown + grafik, verifikasi angka, unduh, hapus.
+- **Pengaturan** — status engine/MySQL/provider, default provider/model opsional, tema grafik, daftar model.
 
 ## Konfigurasi
 
@@ -40,6 +52,8 @@ Salin `.env.example` menjadi `.env` di root (untuk Docker Compose) dan `apps/api
 - `NINE_ROUTER_BASE_URL`, `NINE_ROUTER_API_KEY` — default `http://localhost:20128/v1`.
 - `OPENROUTER_BASE_URL`, `OPENROUTER_API_KEY` — opsional.
 - `DEFAULT_PROVIDER`, `DEFAULT_MODEL` — kosong = user memilih model setara di UI/request.
+- `DATALAB_AI_MODEL` — model 9Router untuk fitur Data Lab yang memakai AI (opsional, default `oc/deepseek-v4.1-flash-free`).
+- `API_INTERNAL_URL` — alamat FastAPI yang dipakai proxy BFF Next.js (default `http://127.0.0.1:8000`, Docker `http://api:8000`).
 - `JOURNALS_DIR`, `WORKPLACE_DIR` — penyimpanan dokumen dan workplace.
 
 ## Menjalankan (pengembangan lokal)
@@ -52,7 +66,7 @@ cd ../web
 npm run dev -- --hostname 0.0.0.0 --port 3000
 ```
 
-Akses dari perangkat lain di WiFi yang sama: `http://<IP-laptop>:3000` (untuk fase 1, API di `127.0.0.1:8000`; proxy BFF Next.js disiapkan di Fase 3).
+Akses dari perangkat lain di WiFi yang sama: `http://<IP-laptop>:3000`. Browser hanya memanggil `/api/...` (same-origin) yang diteruskan server Next.js ke FastAPI `127.0.0.1:8000`; API tidak diekspos langsung.
 
 ## Deployment Docker
 
@@ -62,15 +76,23 @@ docker compose up -d --build
 
 Service: `mysql` (127.0.0.1:3307), `ollama` (127.0.0.1:11435, GPU), `api` (127.0.0.1:8000), `web` (0.0.0.0:3000).
 
-## API Utama (Fase 1)
+## API Utama
 
-- `GET /health` — status engine, MySQL, jurnal, provider.
+- `GET /health` — status engine, MySQL, jurnal, provider, default model.
 - `GET /models` — daftar model dari Ollama, 9Router, OpenRouter.
-- `POST /chat` — `{message, provider, model}` → jawaban + event tool + sitasi/sumber.
+- `POST /chat` — `{message, provider, model, conversation_id?, dataset_id?}` → jawaban + event tool + sitasi/sumber + verifikasi angka; riwayat tersimpan di MySQL bila `conversation_id` dikirim.
+- `GET /conversations`, `POST /conversations`, `GET /conversations/{id}/messages`, `PATCH /conversations/{id}`, `DELETE /conversations/{id}` — riwayat percakapan.
 - `POST /datasets`, `GET /datasets`, `GET /datasets/{id}`, `DELETE /datasets/{id}` — upload/profil dataset CSV/Excel.
+- `POST /datasets/{id}/charts` — grafik otomatis sesuai tema.
+- `POST /datasets/{id}/automl`, `GET /datasets/{id}/automl/latest` — Auto-ML + model card.
+- `POST /datasets/{id}/refinery`, `GET /datasets/{id}/refinery/latest` — Olah Data (pembersihan, CSV bersih, tokenisasi, feature importance, insight).
+- `POST /datasets/{id}/sandbox` — jalankan kode Python dalam bubblewrap tanpa jaringan.
+- `POST /datasets/{id}/reports` — buat laporan `{title, markdown}` → DOCX/PDF/MD + verifikasi klaim + lampiran grafik.
+- `GET /reports`, `GET /datasets/{id}/reports`, `GET /reports/{id}`, `DELETE /reports/{id}`, `GET /reports/{id}/download?fmt=pdf|docx|md`.
+- `GET /artifacts/{path}` — sajikan grafik/CSV bersih (dengan penjagaan path traversal).
+- `GET /settings`, `PUT /settings` — preferensi (`default_provider`, `default_model`, `chart_theme`).
 - `POST /rag/journals` (PDF/DOCX/TXT/MD) — index jurnal per halaman.
 - `GET /rag/journals`, `DELETE /rag/journals/{doc_id}`, `GET /rag/search?q=...` — cari jurnal + sitasi halaman.
-- `GET /reports/{id}/download?fmt=pdf|docx|md` — unduh laporan.
 
 ## Testing
 
@@ -79,4 +101,11 @@ cd apps/api
 .venv/bin/python -m pytest -q
 ```
 
-Tes mencakup 18 tool deterministic + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), provider layer, RAG jurnal + sitasi, dan endpoint API.
+Tes mencakup tool deterministik + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), provider layer, RAG jurnal + sitasi, endpoint API Fase 1–2, verifikasi angka, dan model card.
+
+Cek frontend:
+
+```bash
+cd apps/web
+npx tsc --noEmit && npx eslint src && npm run build
+```

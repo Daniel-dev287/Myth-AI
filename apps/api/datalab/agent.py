@@ -14,7 +14,7 @@ from openai import (
 from . import config
 from . import sandbox
 
-MODEL_NAME_DEFAULT = config.MODEL_NAME
+MODEL_NAME_DEFAULT = config.AI_MODEL
 
 AnalysisEvent = Callable[[dict[str, Any]], None]
 _ANALYSIS_RE = re.compile(r"```(?:analysis|py-analysis)[ \t]*\r?\n(.*?)```", re.S | re.I)
@@ -338,7 +338,7 @@ def run_analysis(
     extra_instructions: str = "",
     max_steps: int | None = None,
 ) -> dict[str, Any]:
-    model = model or config.MODEL_NAME
+    model = model or config.AI_MODEL
     max_steps = int(max_steps or config.MAX_ANALYSIS_STEPS)
     if not question.strip():
         raise AgentError("Pertanyaan kosong.")
@@ -488,7 +488,7 @@ def choose_algorithms(
     }
     if not available:
         return result
-    model = model or config.MODEL_NAME
+    model = model or config.AI_MODEL
     task_label = "klasifikasi" if task == "classification" else "regresi"
     prompt = (
         "Pilih 2-3 algoritma machine learning scikit-learn yang paling cocok untuk dataset ini.\n"
@@ -554,7 +554,7 @@ def suggest_target(
 ) -> dict[str, Any] | None:
     if not candidates:
         return None
-    model = model or config.MODEL_NAME
+    model = model or config.AI_MODEL
     names = [str(c["name"]) for c in candidates]
     lines = [
         f"- {c['name']} | jenis: {c.get('kind', '?')} | unik: {c.get('unique', '?')} | kosong: {c.get('null_pct', 0)}%"

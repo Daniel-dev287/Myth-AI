@@ -16,11 +16,19 @@ from pydantic import BaseModel
 import config
 import db_tools
 import myth_store
+from datalab import automl as dl_automl
+from datalab import charts as dl_charts
+from datalab import config as dl_config
 from datalab import data_utils
+from datalab import refinery as dl_refinery
+from datalab import report as dl_report
+from datalab import sandbox as dl_sandbox
 from journal_rag import JournalStore
+from model_card import build_model_card
 from providers import PROVIDERS, get_provider, list_all_models
 from run_turn import run_turn
 from tool_executor import ToolRegistry
+from verification import build_verification
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +39,7 @@ async def _lifespan(application: FastAPI):
     config.ensure_directories(settings)
     Path(settings.journals_dir).mkdir(parents=True, exist_ok=True)
     myth_store.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    dl_config.ensure_dirs()
     db_tools.ensure_schema()
     myth_store.ensure_myth_schema()
     yield
@@ -66,11 +75,104 @@ class ChatRequest(BaseModel):
     provider: str = "ollama"
     model: str = ""
     conversation_id: Optional[int] = None
+    dataset_id: Optional[str] = None
 
 
 class SettingRequest(BaseModel):
     key: str
     value: Any
+
+
+class ChartRequest(BaseModel):
+    theme: Optional[str] = None
+
+
+class AutoMLRequest(BaseModel):
+    target: str
+    task: str = "auto"
+    test_size: float = 0.2
+    random_state: int = 42
+    algorithms: Optional[List[str]] = None
+    use_ai: bool = False
+    model: Optional[str] = None
+    clean: bool = True
+
+
+class RefineryRequest(BaseModel):
+    target: Optional[str] = None
+    use_ai: bool = False
+    model: Optional[str] = None
+
+
+class SandboxRequest(BaseModel):
+    code: str
+
+
+class ReportRequest(BaseModel):
+    title: str = "Laporan Analisis Data"
+    markdown: str
+    figures: Optional[List[Dict[str, Any]]] = None
+
+
+class ConversationRequest(BaseModel):
+    title: Optional[str] = None
+
+
+def _load_dataset(dataset_id: str):
+    row = myth_store.get_dataset(str(dataset_id or "").strip())
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Dataset '{dataset_id}' tidak ditemukan.")
+    try:
+        df = data_utils.read_dataframe(row["path"])
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Gagal memuat dataset: {exc}") from exc
+    return row, df
+
+
+def _dataset_evidence(row: Dict[str, Any], df, summary: str = "") -> Dict[str, Any]:
+    return {
+        "dataset": row.get("name"),
+        "rows": int(len(df)),
+        "cols": int(len(df.columns)),
+        "profile": row.get("profile") or data_utils.profile_dataframe(df),
+        "summary": summary or data_utils.summarize_dataframe(df, max_chars=8000),
+    }
+
+
+def _report_evidence(row: Dict[str, Any], df) -> Dict[str, Any]:
+    evidence = _dataset_evidence(row, df)
+    ml = myth_store.latest_ml_run(row["id"])
+    if ml and ml.get("results"):
+        evidence["ml"] = ml["results"]
+    ref = myth_store.latest_refinery_run(row["id"])
+    if ref and ref.get("results"):
+        evidence["refinery"] = ref["results"]
+    return evidence
+
+
+def _auto_figures(dataset_id: str, extra: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    figures: List[Dict[str, Any]] = []
+    for fig in extra or []:
+        if isinstance(fig, dict) and fig.get("path"):
+            figures.append({"path": fig["path"], "title": fig.get("title") or "", "caption": fig.get("caption") or fig.get("title") or ""})
+    ref = myth_store.latest_refinery_run(dataset_id)
+    if ref and isinstance(ref.get("results"), dict):
+        res = ref["results"]
+        imp = res.get("importance") or {}
+        if imp.get("chart"):
+            figures.append({"path": imp["chart"], "title": "Feature Importance", "caption": f"Kontribusi fitur terhadap target '{res.get('target', '')}'."})
+        for tok in res.get("tokenization") or []:
+            if tok.get("chart"):
+                figures.append({"path": tok["chart"], "title": f"Token Teratas: {tok.get('column')}", "caption": f"15 token paling sering pada kolom '{tok.get('column')}'."})
+        for fig in (res.get("insight") or {}).get("figures") or []:
+            if isinstance(fig, dict) and fig.get("path"):
+                figures.append({"path": fig["path"], "title": fig.get("title") or "", "caption": fig.get("caption") or fig.get("title") or ""})
+    ml = myth_store.latest_ml_run(dataset_id)
+    if ml and isinstance(ml.get("results"), dict):
+        for fig in ml["results"].get("charts") or []:
+            if isinstance(fig, dict) and fig.get("path"):
+                figures.append({"path": fig["path"], "title": fig.get("title") or "", "caption": fig.get("caption") or fig.get("title") or ""})
+    return figures
 
 
 @app.get("/health")
@@ -180,10 +282,11 @@ def delete_dataset(dataset_id: str) -> Dict[str, Any]:
 
 @app.post("/chat")
 def chat(req: ChatRequest) -> Dict[str, Any]:
-    provider_name = (req.provider or _settings().default_provider or "ollama").strip().lower()
+    settings = _settings()
+    provider_name = (req.provider or myth_store.get_setting("default_provider", "") or settings.default_provider or "ollama").strip().lower()
     if provider_name not in PROVIDERS:
         raise HTTPException(status_code=400, detail=f"Provider tidak dikenal: {provider_name}")
-    model = (req.model or _settings().default_model or "").strip()
+    model = (req.model or myth_store.get_setting("default_model", "") or settings.default_model or "").strip()
     if not model:
         if provider_name == "ollama":
             model = "qwen3.5:4b"
@@ -197,15 +300,43 @@ def chat(req: ChatRequest) -> Dict[str, Any]:
                 break
     if not user_text:
         raise HTTPException(status_code=400, detail="Pesan tidak boleh kosong.")
-    settings = _settings()
+
+    persist = req.conversation_id is not None
     cid = req.conversation_id or 1
+    if persist and not myth_store.get_conversation(cid):
+        created = db_tools.create_conversation(title=user_text[:80])
+        if created:
+            cid = created
+
     messages: List[Dict[str, Any]] = [{"role": "system", "content": config.load_system_prompt(settings)}]
+    dataset_evidence: Optional[Dict[str, Any]] = None
+    if req.dataset_id:
+        row, df = _load_dataset(req.dataset_id)
+        summary = data_utils.summarize_dataframe(df)
+        dataset_evidence = {"dataset": row.get("name"), "rows": int(len(df)), "cols": int(len(df.columns)), "profile": row.get("profile"), "summary": summary}
+        columns = ", ".join(map(str, df.columns[:60]))
+        note = (
+            "=== DATASET AKTIF ===\n"
+            f"Dataset ID: {row['id']}\nNama: {row.get('name')}\nBaris: {len(df)}, Kolom: {len(df.columns)}\n"
+            f"Kolom: {columns}\nPath file: {row.get('path')}\n"
+            "Gunakan tool dataset yang relevan (dataset_profile, automl_train, refinery_run, run_python_sandbox, generate_report, "
+            "analyze_data/query_data/plot_data/analyze_stats/analyze_pipeline) dan sebutkan dataset_id di argumen. "
+            "Jangan mengarang angka; ambil dari hasil tool.\n\n"
+            + summary[: settings.max_context_chars]
+        )
+        messages.append({"role": "system", "content": note})
+
     if req.messages:
         for item in req.messages[-settings.history_max_messages:]:
             if item.get("role") in ("user", "assistant") and item.get("content"):
                 messages.append({"role": item["role"], "content": str(item["content"])})
-    if not messages or messages[-1].get("role") != "user" or messages[-1].get("content") != user_text:
-        messages.append({"role": "user", "content": user_text})
+    elif persist:
+        history = db_tools.get_recent_messages_for_context(cid, limit=settings.history_max_messages)
+        for item in history:
+            if item.get("role") in ("user", "assistant") and item.get("content"):
+                messages.append({"role": item["role"], "content": str(item["content"])})
+
+    before_turn = len(messages)
     request_settings = replace(settings, model_name=model)
     try:
         provider = get_provider(provider_name, request_settings)
@@ -217,6 +348,51 @@ def chat(req: ChatRequest) -> Dict[str, Any]:
     except Exception as exc:
         logger.exception("Chat gagal")
         raise HTTPException(status_code=502, detail=f"Gagal memproses chat: {exc}") from exc
+
+    evidence: Dict[str, Any] = {
+        "tool_calls": [tc.get("result") for tc in result.task.tool_calls],
+        "sources": result.task.sources,
+    }
+    if dataset_evidence:
+        evidence["dataset"] = dataset_evidence
+    verification = build_verification(result.final_content, evidence, result.task.sources)
+
+    if persist:
+        new_items = messages[before_turn:]
+        final_idx = None
+        for i, item in enumerate(new_items):
+            if item.get("role") == "assistant" and (item.get("content") or "").strip() and not item.get("tool_calls"):
+                final_idx = i
+        saved_final = False
+        for i, item in enumerate(new_items):
+            role = item.get("role")
+            if role == "user":
+                db_tools.save_message(cid, "user", item.get("content") or "")
+            elif role == "assistant":
+                meta: Optional[Dict[str, Any]] = {"tool_calls": item.get("tool_calls")} if item.get("tool_calls") else None
+                if i == final_idx:
+                    meta = {**(meta or {}), "provider": provider_name, "model": model, "sources": result.task.sources,
+                            "artifacts": result.task.artifacts, "verification": verification}
+                    saved_final = True
+                db_tools.save_message(cid, "assistant", item.get("content") or "", metadata=meta)
+            elif role == "tool":
+                tname = item.get("tool_name") or item.get("name") or "tool"
+                db_tools.save_message(
+                    cid, "tool", item.get("content") or "", tool_name=tname, tool_call_id=item.get("tool_call_id"),
+                    metadata={"name": tname, "tool_name": tname, "tool_call_id": item.get("tool_call_id")},
+                )
+        if not saved_final and result.final_content:
+            db_tools.save_message(
+                cid, "assistant", result.final_content,
+                metadata={"provider": provider_name, "model": model, "sources": result.task.sources,
+                          "artifacts": result.task.artifacts, "verification": verification},
+            )
+        conv = myth_store.get_conversation(cid)
+        if conv and not (conv.get("title") or "").strip():
+            myth_store.update_conversation(cid, title=user_text[:80])
+        else:
+            myth_store.update_conversation(cid)
+
     return {
         "content": result.final_content,
         "status": result.task.status,
@@ -229,6 +405,7 @@ def chat(req: ChatRequest) -> Dict[str, Any]:
         "sources": result.task.sources,
         "errors": result.task.errors,
         "warnings": result.task.warnings,
+        "verification": verification,
     }
 
 
@@ -332,3 +509,218 @@ def download_report(report_id: int, fmt: str = Query(default="pdf", pattern="^(p
     if not path.exists():
         raise HTTPException(status_code=404, detail="File laporan tidak tersedia.")
     return FileResponse(path, filename=path.name)
+
+
+@app.post("/conversations")
+def create_conversation(req: ConversationRequest | None = None) -> Dict[str, Any]:
+    title = (req.title if req and req.title else "Percakapan baru").strip()[:120] or "Percakapan baru"
+    new_id = db_tools.create_conversation(title=title)
+    if not new_id:
+        raise HTTPException(status_code=503, detail="MySQL tidak tersedia untuk membuat percakapan.")
+    return myth_store.get_conversation(new_id) or {"id": new_id, "title": title}
+
+
+@app.get("/conversations")
+def conversations() -> Dict[str, Any]:
+    return {"conversations": myth_store.list_conversations()}
+
+
+@app.get("/conversations/{conversation_id}/messages")
+def conversation_detail(conversation_id: int) -> Dict[str, Any]:
+    conv = myth_store.get_conversation(conversation_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Percakapan tidak ditemukan.")
+    return {"conversation": conv, "messages": myth_store.conversation_messages(conversation_id)}
+
+
+@app.delete("/conversations/{conversation_id}")
+def remove_conversation(conversation_id: int) -> Dict[str, Any]:
+    if not myth_store.get_conversation(conversation_id):
+        raise HTTPException(status_code=404, detail="Percakapan tidak ditemukan.")
+    myth_store.delete_conversation(conversation_id)
+    return {"deleted": True, "id": conversation_id}
+
+
+@app.post("/datasets/{dataset_id}/charts")
+def dataset_charts(dataset_id: str, req: Optional[ChartRequest] = None) -> Dict[str, Any]:
+    row, df = _load_dataset(dataset_id)
+    theme = (req.theme if req and req.theme else myth_store.get_setting("chart_theme", "dark")) or "dark"
+    if theme not in ("dark", "light"):
+        raise HTTPException(status_code=400, detail="Tema grafik harus 'dark' atau 'light'.")
+    try:
+        items = dl_charts.generate_auto_charts(df, row["id"], theme=theme)
+    except Exception as exc:
+        logger.exception("Gagal membuat grafik")
+        raise HTTPException(status_code=500, detail=f"Gagal membuat grafik: {exc}") from exc
+    return {"charts": items, "theme": theme}
+
+
+@app.post("/datasets/{dataset_id}/automl")
+def dataset_automl(dataset_id: str, req: AutoMLRequest) -> Dict[str, Any]:
+    row, df = _load_dataset(dataset_id)
+    if not req.target.strip():
+        raise HTTPException(status_code=400, detail="Target wajib diisi.")
+    if not (0.05 <= req.test_size <= 0.5):
+        raise HTTPException(status_code=400, detail="test_size harus antara 0.05 dan 0.5.")
+    try:
+        result = dl_automl.run_automl(
+            df, req.target.strip(), task=req.task, test_size=req.test_size, random_state=req.random_state,
+            dataset_id=row["id"], algorithms=req.algorithms, use_ai=req.use_ai,
+            model=(req.model or dl_config.AI_MODEL) if req.use_ai else req.model,
+            summary=data_utils.summarize_dataframe(df), clean=req.clean,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Auto-ML gagal")
+        raise HTTPException(status_code=500, detail=f"Auto-ML gagal: {exc}") from exc
+    card = build_model_card(result)
+    result["model_card"] = card
+    run_id = myth_store.save_ml_run(dataset_id=row["id"], target=req.target.strip(), task=result.get("task", req.task), results=result)
+    result["run_id_db"] = run_id
+    return result
+
+
+@app.get("/datasets/{dataset_id}/automl/latest")
+def dataset_automl_latest(dataset_id: str) -> Dict[str, Any]:
+    row = myth_store.get_dataset(dataset_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Dataset tidak ditemukan.")
+    run = myth_store.latest_ml_run(row["id"])
+    if not run:
+        return {"result": None}
+    result = run.get("results") or {}
+    if "model_card" not in result:
+        result["model_card"] = build_model_card(result)
+    return {"run_id": run.get("id"), "target": run.get("target"), "task": run.get("task"), "created_at": str(run.get("created_at") or ""), "result": result}
+
+
+@app.post("/datasets/{dataset_id}/refinery")
+def dataset_refinery(dataset_id: str, req: RefineryRequest) -> Dict[str, Any]:
+    row, df = _load_dataset(dataset_id)
+    target = (req.target or "").strip() or None
+    try:
+        result = dl_refinery.run_refinery(
+            dataset=row, df=df, summary=data_utils.summarize_dataframe(df), target=target,
+            model=(req.model or dl_config.AI_MODEL) if req.use_ai else req.model,
+            use_ai=req.use_ai, dataset_id=row["id"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Olah Data gagal")
+        raise HTTPException(status_code=500, detail=f"Olah Data gagal: {exc}") from exc
+    run_id = myth_store.save_refinery_run(dataset_id=row["id"], target=result.get("target", ""), results=result)
+    result["run_id_db"] = run_id
+    return result
+
+
+@app.get("/datasets/{dataset_id}/refinery/latest")
+def dataset_refinery_latest(dataset_id: str) -> Dict[str, Any]:
+    row = myth_store.get_dataset(dataset_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Dataset tidak ditemukan.")
+    run = myth_store.latest_refinery_run(row["id"])
+    if not run:
+        return {"result": None}
+    return {"run_id": run.get("id"), "target": run.get("target"), "created_at": str(run.get("created_at") or ""), "result": run.get("results") or {}}
+
+
+@app.post("/datasets/{dataset_id}/sandbox")
+def dataset_sandbox(dataset_id: str, req: SandboxRequest) -> Dict[str, Any]:
+    row, df = _load_dataset(dataset_id)
+    if not req.code.strip():
+        raise HTTPException(status_code=400, detail="Kode tidak boleh kosong.")
+    try:
+        res = dl_sandbox.run_python(req.code, row, df)
+    except dl_sandbox.SandboxUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Sandbox gagal: {exc}") from exc
+    return {"ok": res.ok, "stdout": res.stdout, "error": res.error, "figures": res.figures, "elapsed": res.elapsed}
+
+
+@app.post("/datasets/{dataset_id}/reports")
+def create_report(dataset_id: str, req: ReportRequest) -> Dict[str, Any]:
+    row, df = _load_dataset(dataset_id)
+    figures = _auto_figures(row["id"], req.figures)
+    try:
+        result = dl_report.build_report(
+            markdown_text=req.markdown, title=req.title or "Laporan Analisis Data",
+            dataset_name=row.get("name", "dataset"), figures=figures, dataset_id=row["id"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Laporan gagal dibuat")
+        raise HTTPException(status_code=500, detail=f"Gagal membuat laporan: {exc}") from exc
+    verification = build_verification(result["markdown"], _report_evidence(row, df))
+    rid = myth_store.save_report(
+        dataset_id=row["id"], title=result["title"], markdown=result["markdown"],
+        docx_path=result.get("docx_path", ""), pdf_path=result.get("pdf_path", ""), md_path=result.get("md_path", ""),
+        verification=verification,
+    )
+    if not rid:
+        raise HTTPException(status_code=503, detail="MySQL tidak tersedia untuk menyimpan laporan.")
+    return {
+        "id": rid, "dataset_id": row["id"], "title": result["title"], "markdown": result["markdown"],
+        "docx_path": result.get("docx_path", ""), "pdf_path": result.get("pdf_path", ""), "md_path": result.get("md_path", ""),
+        "figures": result.get("figures", []), "warnings": result.get("warnings", []), "verification": verification,
+    }
+
+
+@app.get("/reports")
+def reports(dataset_id: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    items = myth_store.list_reports(dataset_id=dataset_id)
+    for item in items:
+        row = myth_store.get_dataset(item["dataset_id"])
+        item["dataset_name"] = row.get("name") if row else ""
+    return {"reports": items}
+
+
+@app.get("/datasets/{dataset_id}/reports")
+def dataset_reports(dataset_id: str) -> Dict[str, Any]:
+    row = myth_store.get_dataset(dataset_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Dataset tidak ditemukan.")
+    items = myth_store.list_reports(dataset_id=row["id"])
+    for item in items:
+        item["dataset_name"] = row.get("name")
+    return {"reports": items}
+
+
+@app.get("/reports/{report_id}")
+def report_detail(report_id: int) -> Dict[str, Any]:
+    row = myth_store.get_report(report_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Laporan tidak ditemukan.")
+    ds = myth_store.get_dataset(row["dataset_id"])
+    row["dataset_name"] = ds.get("name") if ds else ""
+    return row
+
+
+@app.delete("/reports/{report_id}")
+def delete_report(report_id: int) -> Dict[str, Any]:
+    row = myth_store.get_report(report_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Laporan tidak ditemukan.")
+    for key in ("docx_path", "pdf_path", "md_path"):
+        rel_path = row.get(key) or ""
+        if rel_path:
+            try:
+                dl_config.abs_path(rel_path).unlink(missing_ok=True)
+            except Exception:
+                pass
+    myth_store.delete_report(report_id)
+    return {"deleted": True, "id": report_id}
+
+
+@app.get("/artifacts/{path:path}")
+def get_artifact(path: str) -> FileResponse:
+    base = dl_config.ARTIFACTS_DIR.resolve()
+    target = (base / path).resolve()
+    if base != target and base not in target.parents:
+        raise HTTPException(status_code=404, detail="Artefak tidak ditemukan.")
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Artefak tidak ditemukan.")
+    return FileResponse(target)

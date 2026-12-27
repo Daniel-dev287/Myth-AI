@@ -83,6 +83,7 @@ def ensure_myth_schema() -> bool:
                 docx_path VARCHAR(1024) NULL,
                 pdf_path VARCHAR(1024) NULL,
                 md_path VARCHAR(1024) NULL,
+                verification_json LONGTEXT NULL,
                 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 INDEX idx_myth_reports_dataset (dataset_id, id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -109,6 +110,12 @@ def ensure_myth_schema() -> bool:
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         """)
+        cur.execute("""
+            SELECT COUNT(*) FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'myth_reports' AND COLUMN_NAME = 'verification_json'
+        """)
+        if not int((cur.fetchone() or [0])[0] or 0):
+            cur.execute("ALTER TABLE myth_reports ADD COLUMN verification_json LONGTEXT NULL")
         conn.commit()
         return True
     except Exception as exc:
@@ -212,24 +219,86 @@ def latest_refinery_run(dataset_id: str) -> Optional[dict[str, Any]]:
 
 
 def save_report(*, dataset_id: str, title: str, markdown: str, docx_path: str, pdf_path: str,
-                md_path: str) -> Optional[int]:
+                md_path: str, verification: Optional[dict[str, Any]] = None) -> Optional[int]:
     return _query(
-        "INSERT INTO myth_reports (dataset_id, title, markdown, docx_path, pdf_path, md_path) VALUES (%s, %s, %s, %s, %s, %s)",
-        (dataset_id, title, markdown, docx_path, pdf_path, md_path), fetch="exec",
+        "INSERT INTO myth_reports (dataset_id, title, markdown, docx_path, pdf_path, md_path, verification_json) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (dataset_id, title, markdown, docx_path, pdf_path, md_path, _dumps(verification) if verification is not None else None), fetch="exec",
     )
 
 
 def list_reports(dataset_id: Optional[str] = None) -> list[dict[str, Any]]:
+    cols = "id, dataset_id, title, docx_path, pdf_path, md_path, verification_json, created_at"
     if dataset_id:
-        rows = _query("SELECT id, dataset_id, title, docx_path, pdf_path, md_path, created_at FROM myth_reports WHERE dataset_id=%s ORDER BY id DESC", (dataset_id,)) or []
+        rows = _query(f"SELECT {cols} FROM myth_reports WHERE dataset_id=%s ORDER BY id DESC", (dataset_id,)) or []
     else:
-        rows = _query("SELECT id, dataset_id, title, docx_path, pdf_path, md_path, created_at FROM myth_reports ORDER BY id DESC") or []
-    return [dict(r) for r in rows]
+        rows = _query(f"SELECT {cols} FROM myth_reports ORDER BY id DESC") or []
+    out = []
+    for r in rows:
+        item = dict(r)
+        item["verification"] = _loads(item.pop("verification_json", None)) or None
+        out.append(item)
+    return out
 
 
 def get_report(report_id: int) -> Optional[dict[str, Any]]:
     row = _query("SELECT * FROM myth_reports WHERE id=%s", (report_id,), fetch="one")
+    if not row:
+        return None
+    item = dict(row)
+    item["verification"] = _loads(item.pop("verification_json", None)) or None
+    return item
+
+
+def delete_report(report_id: int) -> bool:
+    return _query("DELETE FROM myth_reports WHERE id=%s", (report_id,), fetch="exec") is not None
+
+
+def list_conversations(limit: int = 100) -> list[dict[str, Any]]:
+    rows = _query(
+        """SELECT c.id, c.title, c.created_at, c.updated_at,
+                  (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
+           FROM conversations c ORDER BY c.updated_at DESC, c.id DESC LIMIT %s""",
+        (int(limit),),
+    ) or []
+    return [dict(r) for r in rows]
+
+
+def get_conversation(conversation_id: int) -> Optional[dict[str, Any]]:
+    row = _query("SELECT * FROM conversations WHERE id=%s", (conversation_id,), fetch="one")
     return dict(row) if row else None
+
+
+def update_conversation(conversation_id: int, *, title: Optional[str] = None) -> bool:
+    if title is not None:
+        return _query(
+            "UPDATE conversations SET title=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s",
+            (title[:255], conversation_id), fetch="exec",
+        ) is not None
+    return _query(
+        "UPDATE conversations SET updated_at=CURRENT_TIMESTAMP WHERE id=%s",
+        (conversation_id,), fetch="exec",
+    ) is not None
+
+
+def delete_conversation(conversation_id: int) -> bool:
+    return _query("DELETE FROM conversations WHERE id=%s", (conversation_id,), fetch="exec") is not None
+
+
+def conversation_messages(conversation_id: int, limit: int = 200) -> list[dict[str, Any]]:
+    rows = _query(
+        """SELECT id, role, content, metadata, created_at FROM messages
+           WHERE conversation_id=%s AND role IN ('user','assistant')
+             AND (role='user' OR (content IS NOT NULL AND content <> ''))
+           ORDER BY id ASC LIMIT %s""",
+        (conversation_id, int(limit)),
+    ) or []
+    out = []
+    for r in rows:
+        item = dict(r)
+        meta = _loads(item.get("metadata"))
+        item["metadata"] = meta if meta else None
+        out.append(item)
+    return out
 
 
 def save_rag_document(record: dict[str, Any]) -> bool:

@@ -331,7 +331,7 @@ def run_automl(
         ctx = _context_for_ai(data, target, resolved_task, cleaning)
         ai_choice = agent.choose_algorithms(
             task=resolved_task, target=target, available=available,
-            summary=summary or _quick_summary(data), model=model or config.MODEL_NAME, data_context=ctx,
+            summary=summary or _quick_summary(data), model=model or config.AI_MODEL, data_context=ctx,
         )
         chosen = _validate_algorithms(ai_choice.get("algorithms"), available) or _default_algorithms(resolved_task, available)
         choice = {**ai_choice, "algorithms": chosen, "available": available}
