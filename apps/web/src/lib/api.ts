@@ -148,18 +148,14 @@ export function providerLabel(provider: string): string {
 }
 
 export const LEVEL_STYLE: Record<string, string> = {
-  tinggi: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
-  sedang: "border-amber-500/40 bg-amber-500/10 text-amber-300",
-  "perlu ditinjau": "border-rose-500/40 bg-rose-500/10 text-rose-300",
+  tinggi: "border-emerald-400/25 bg-emerald-400/10 text-emerald-300",
+  sedang: "border-amber-400/25 bg-amber-400/10 text-amber-300",
+  "perlu ditinjau": "border-rose-400/25 bg-rose-400/10 text-rose-300",
 };
 
-export const BTN_PRIMARY =
-  "inline-flex items-center justify-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50";
-export const BTN_SECONDARY =
-  "inline-flex items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-medium text-slate-200 transition hover:border-slate-500 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50";
-export const BTN_DANGER =
-  "inline-flex items-center justify-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm font-medium text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50";
-export const CARD = "rounded-2xl border border-slate-800 bg-slate-900/60 p-5";
-export const INPUT =
-  "w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none transition placeholder:text-slate-500 focus:border-cyan-500";
-export const LABEL = "mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-400";
+export const BTN_PRIMARY = "btn-primary";
+export const BTN_SECONDARY = "btn-secondary";
+export const BTN_DANGER = "btn-danger";
+export const CARD = "panel p-5";
+export const INPUT = "field";
+export const LABEL = "field-label";

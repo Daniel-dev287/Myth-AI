@@ -89,7 +89,7 @@ export default function SettingsPanel() {
   };
 
   if (loading && !health) {
-    return <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5"><Spinner label="Memuat status engine..." /></div>;
+    return <div className="panel p-5"><Spinner label="Memuat status engine..." /></div>;
   }
 
   return (
@@ -133,7 +133,7 @@ export default function SettingsPanel() {
 
       <SectionCard title="Preferensi default" subtitle="Opsional — chat di UI selalu memilih model secara setara; default hanya dipakai bila permintaan API tidak menyebut model">
         {saved && (
-          <div className="mb-3 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-200">
+          <div className="mb-3 flex items-center gap-2 rounded-xl border border-emerald-400/25 bg-emerald-400/10 px-4 py-2.5 text-sm text-emerald-200">
             <CheckCircle2 className="h-4 w-4" aria-hidden /> {saved}
           </div>
         )}
@@ -181,14 +181,14 @@ export default function SettingsPanel() {
         ) : (
           <div className="space-y-3">
             {grouped.map(([prov, list]) => (
-              <details key={prov} className="rounded-xl border border-slate-800 bg-slate-950/50 px-4 py-3">
+              <details key={prov} className="surface-chip px-4 py-3">
                 <summary className="flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-200">
                   <Server className="h-4 w-4 text-cyan-300" aria-hidden />
                   {providerLabel(prov)}
                   <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">{list.length} model</span>
                 </summary>
                 <ul className="mt-3 grid gap-1 text-xs text-slate-400 sm:grid-cols-2">
-                  {list.map((m) => <li key={m.id} className="break-all rounded bg-slate-900/70 px-2 py-1 font-mono">{m.id}</li>)}
+                  {list.map((m) => <li key={m.id} className="break-all rounded-lg border border-white/[0.05] bg-black/25 px-2 py-1 font-mono">{m.id}</li>)}
                 </ul>
               </details>
             ))}

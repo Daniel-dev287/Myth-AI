@@ -57,7 +57,7 @@ export default function ReportCard({
   const verification = shown.verification || report.verification;
 
   return (
-    <article className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+    <article className="surface-chip p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <button type="button" onClick={() => void toggle()} className="min-w-0 flex-1 text-left">
           <p className="flex items-center gap-2 text-sm font-semibold text-slate-100">
@@ -92,7 +92,7 @@ export default function ReportCard({
       )}
 
       {open && (
-        <div className="mt-4 space-y-3 border-t border-slate-800 pt-4">
+        <div className="mt-4 space-y-3 border-t border-white/[0.07] pt-4">
           {error && <ErrorBanner message={error} onClose={() => setError("")} />}
           {loading && <Spinner label="Memuat isi laporan..." />}
           {detail?.warnings && detail.warnings.length > 0 && (
@@ -104,7 +104,7 @@ export default function ReportCard({
           {detail?.figures && detail.figures.length > 0 && (
             <div className="grid gap-3 sm:grid-cols-2">
               {detail.figures.map((fig, i) => (
-                <figure key={`${fig.path}-${i}`} className="rounded-xl border border-slate-800 bg-slate-900/60 p-2">
+                <figure key={`${fig.path}-${i}`} className="rounded-xl border border-white/[0.07] bg-black/25 p-2">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={artifactUrl(fig.path)} alt={fig.title || "Grafik laporan"} className="w-full rounded-lg object-contain" />
                   {(fig.title || fig.caption) && (

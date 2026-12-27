@@ -484,25 +484,28 @@ export default function DataLab() {
 
       {detail && (
         <>
-          <div className="flex gap-1.5 overflow-x-auto pb-1">
-            {SUBTABS.map((tab) => {
-              const Icon = tab.Icon;
-              const active = subtab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setSubtab(tab.id)}
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition ${
-                    active
-                      ? "border-cyan-500/50 bg-cyan-500/10 text-cyan-200"
-                      : "border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-600 hover:text-slate-200"
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" aria-hidden /> {tab.label}
-                </button>
-              );
-            })}
+          <div className="max-w-full overflow-x-auto pb-0.5">
+            <div className="inline-flex gap-1 rounded-2xl border border-white/[0.07] bg-white/[0.02] p-1">
+              {SUBTABS.map((tab) => {
+                const Icon = tab.Icon;
+                const active = subtab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSubtab(tab.id)}
+                    aria-current={active ? "page" : undefined}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
+                      active
+                        ? "bg-white/[0.085] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                        : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-100"
+                    }`}
+                  >
+                    <Icon className={`h-3.5 w-3.5 ${active ? "text-cyan-300" : ""}`} aria-hidden /> {tab.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {subtab === "ringkasan" && (
@@ -685,8 +688,8 @@ export default function DataLab() {
                       {mlResult.n_rows} baris valid · {mlResult.n_train} latih / {mlResult.n_test} uji · {mlResult.n_features} fitur
                     </p>
                     {mlResult.model_card && (
-                      <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-                        <h4 className="mb-2 text-sm font-semibold text-slate-100">Model card</h4>
+                      <div className="mt-4 rounded-2xl border border-white/[0.07] bg-black/25 p-4">
+                        <h4 className="mb-2 text-sm font-semibold tracking-tight text-slate-50">Model card</h4>
                         <Markdown content={mlResult.model_card.narrative} compact />
                         {mlResult.model_card.limitations?.length > 0 && (
                           <ul className="mt-2 space-y-1 text-xs text-slate-400">
@@ -699,7 +702,7 @@ export default function DataLab() {
                       </div>
                     )}
                     {mlResult.notes?.length > 0 && (
-                      <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/50 p-3 text-xs text-slate-400">
+                      <div className="mt-3 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3.5 text-xs leading-relaxed text-slate-400">
                         <p className="mb-1 font-semibold text-slate-300">Catatan proses</p>
                         <ul className="space-y-1">{mlResult.notes.map((n, i) => <li key={i}>• {n}</li>)}</ul>
                       </div>
@@ -841,7 +844,7 @@ export default function DataLab() {
                       )}
                     </div>
                     {refResult.notes?.length > 0 && (
-                      <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/50 p-3 text-xs text-slate-400">
+                      <div className="mt-3 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3.5 text-xs leading-relaxed text-slate-400">
                         <p className="mb-1 font-semibold text-slate-300">Catatan proses</p>
                         <ul className="space-y-1">{refResult.notes.map((n, i) => <li key={i}>• {n}</li>)}</ul>
                       </div>
@@ -885,7 +888,7 @@ export default function DataLab() {
                     <SectionCard title="Analisis teks (tokenisasi & TF-IDF)">
                       <div className="space-y-4">
                         {refResult.tokenization.map((tok) => (
-                          <div key={tok.column} className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+                          <div key={tok.column} className="rounded-2xl border border-white/[0.07] bg-black/25 p-4">
                             <p className="text-sm font-semibold text-slate-100">Kolom: {tok.column}</p>
                             <p className="mt-0.5 text-xs text-slate-500">
                               {tok.n_docs} dokumen · {tok.total_tokens} token · kosakata {tok.vocab_size}
