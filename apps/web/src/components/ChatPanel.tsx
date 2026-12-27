@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUpRight, BookOpen, Database, Download, FileText, Plus, RefreshCw, Send, ShieldCheck, Sparkles, Trash2, Wrench,
+  ArrowUpRight, BookOpen, Database, Download, FileText, Pencil, Plus, RefreshCw, Send, ShieldCheck, Sparkles, Trash2, Wrench,
 } from "lucide-react";
 import Markdown from "./Markdown";
 import { ErrorBanner, Spinner, VerificationBadge } from "./ui";
@@ -126,10 +126,11 @@ export default function ChatPanel() {
     setLoadingModels(true);
     try {
       const data = await api<{ models: ProviderModel[] }>("/models");
-      setModels(data.models);
+      const visible = data.models.filter((m) => m.provider !== "openrouter");
+      setModels(visible);
       if (announce) {
-        const exists = data.models.some((m) => m.provider === provider && m.id === model);
-        if (!exists && data.models.length) pickDefaultModel(data.models, provider, model);
+        const exists = visible.some((m) => m.provider === provider && m.id === model);
+        if (!exists && visible.length) pickDefaultModel(visible, provider, model);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Gagal memuat daftar model");
@@ -149,7 +150,8 @@ export default function ChatPanel() {
           api<{ settings: AppSettings }>("/settings"),
         ]);
         if (cancelled) return;
-        setModels(modelRes.models);
+        const visibleModels = modelRes.models.filter((m) => m.provider !== "openrouter");
+        setModels(visibleModels);
         setDatasets(datasetRes.datasets);
         setConversations(convRes.conversations);
         let savedProvider = "";
@@ -161,7 +163,7 @@ export default function ChatPanel() {
           // abaikan
         }
         pickDefaultModel(
-          modelRes.models,
+          visibleModels,
           savedProvider || settingsRes.settings.default_provider || "",
           savedModel || settingsRes.settings.default_model || "",
         );
@@ -222,6 +224,22 @@ export default function ChatPanel() {
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Gagal menghapus percakapan");
+    }
+  };
+
+  const renameConversation = async (id: number, currentTitle: string | null) => {
+    const next = window.prompt("Ubah judul percakapan", currentTitle || "");
+    if (next === null) return;
+    const title = next.trim().slice(0, 120);
+    if (!title) return;
+    try {
+      const updated = await api<Conversation>(`/conversations/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title }),
+      });
+      setConversations((prev) => prev.map((c) => (c.id === id ? { ...c, title: updated.title ?? title } : c)));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Gagal mengganti judul percakapan");
     }
   };
 
@@ -317,14 +335,26 @@ export default function ChatPanel() {
                 <span className="block truncate text-[13px] font-medium">{c.title || "Percakapan tanpa judul"}</span>
                 <span className="mt-0.5 block text-[10.5px] text-slate-600">{c.message_count || 0} pesan</span>
               </button>
-              <button
-                type="button"
-                onClick={() => void removeConversation(c.id)}
-                className="rounded-lg p-1.5 text-slate-500 opacity-0 transition hover:bg-rose-500/15 hover:text-rose-300 group-hover:opacity-100 focus-visible:opacity-100"
-                aria-label="Hapus percakapan"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden />
-              </button>
+              <div className="flex shrink-0 items-center opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                <button
+                  type="button"
+                  onClick={() => void renameConversation(c.id, c.title)}
+                  className="rounded-lg p-1.5 text-slate-500 transition hover:bg-white/[0.08] hover:text-slate-200"
+                  aria-label="Ubah judul percakapan"
+                  title="Ubah judul"
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void removeConversation(c.id)}
+                  className="rounded-lg p-1.5 text-slate-500 transition hover:bg-rose-500/15 hover:text-rose-300"
+                  aria-label="Hapus percakapan"
+                  title="Hapus"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                </button>
+              </div>
             </div>
           ))}
         </div>

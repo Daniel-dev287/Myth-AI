@@ -29,7 +29,7 @@ export default function SettingsPanel() {
         api<{ settings: AppSettings }>("/settings"),
       ]);
       setHealth(h);
-      setModels(m.models);
+      setModels(m.models.filter((item) => item.provider !== "openrouter"));
       setDefaultProvider(s.settings.default_provider || "");
       setDefaultModel(s.settings.default_model || "");
       setChartTheme(s.settings.chart_theme || "dark");
@@ -44,7 +44,7 @@ export default function SettingsPanel() {
     void load();
   }, [load]);
 
-  const providers = useMemo(() => Array.from(new Set(["ollama", "9router", "openrouter", ...models.map((m) => m.provider)])), [models]);
+  const providers = useMemo(() => Array.from(new Set(["ollama", "9router", ...models.map((m) => m.provider)])).filter((p) => p !== "openrouter"), [models]);
   const modelsForProvider = useMemo(() => models.filter((m) => m.provider === defaultProvider), [models, defaultProvider]);
   const grouped = useMemo(() => {
     const map = new Map<string, ProviderModel[]>();
@@ -114,7 +114,7 @@ export default function SettingsPanel() {
               <StatCard label="Jurnal terindeks" value={health.journals} hint="RAG Second Brain" />
             </div>
             <p className="mt-3 text-xs text-slate-500">
-              Provider aktif: {health.providers.map(providerLabel).join(", ")} · {models.length} model terdeteksi.
+              Provider aktif: {health.providers.filter((p) => p !== "openrouter").map(providerLabel).join(", ")} · {models.length} model terdeteksi.
               {health.model_defaults.provider || health.model_defaults.model
                 ? ` Default API: ${health.model_defaults.provider || "-"} / ${health.model_defaults.model || "-"}.`
                 : " Tidak ada default paksa; pilih model per permintaan."}

@@ -22,3 +22,5 @@ apps/api/journals/index.json
 apps/api/workspace/
 app.db
 app.db-*
+
+backups/

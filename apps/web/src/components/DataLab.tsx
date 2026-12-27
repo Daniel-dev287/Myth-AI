@@ -215,9 +215,27 @@ export default function DataLab() {
   const [reports, setReports] = useState<ReportItem[]>([]);
   const [reportTitle, setReportTitle] = useState("");
   const [reportMd, setReportMd] = useState("");
+  const [reportView, setReportView] = useState<"tulis" | "pratinjau">("tulis");
   const [reportRunning, setReportRunning] = useState(false);
   const [reportError, setReportError] = useState("");
   const [createdReport, setCreatedReport] = useState<ReportItem | null>(null);
+
+  useEffect(() => {
+    const sub = new URLSearchParams(window.location.search).get("sub") as SubTab | null;
+    if (sub && SUBTABS.some((t) => t.id === sub)) setSubtab(sub);
+  }, []);
+
+  const changeSubtab = (next: SubTab) => {
+    setSubtab(next);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", "datalab");
+      url.searchParams.set("sub", next);
+      window.history.replaceState(null, "", url.toString());
+    } catch {
+      // history tidak tersedia
+    }
+  };
 
   const loadDatasets = useCallback(async (preferId?: string) => {
     try {
@@ -299,7 +317,7 @@ export default function DataLab() {
       fd.append("file", file);
       const res = await api<DatasetDetail>("/datasets", { method: "POST", body: fd });
       await loadDatasets(res.id);
-      setSubtab("ringkasan");
+      changeSubtab("ringkasan");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Gagal mengunggah dataset");
     } finally {
@@ -493,7 +511,7 @@ export default function DataLab() {
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setSubtab(tab.id)}
+                    onClick={() => changeSubtab(tab.id)}
                     aria-current={active ? "page" : undefined}
                     className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
                       active
@@ -982,15 +1000,42 @@ export default function DataLab() {
                     <input id="report-title" value={reportTitle} onChange={(e) => setReportTitle(e.target.value)} className={INPUT} />
                   </div>
                   <div>
-                    <label className={LABEL} htmlFor="report-md">Isi laporan (Markdown)</label>
-                    <textarea
-                      id="report-md"
-                      value={reportMd}
-                      onChange={(e) => setReportMd(e.target.value)}
-                      rows={14}
-                      placeholder="Tulis laporan dalam Markdown, atau klik 'Isi draf otomatis' untuk membuat draf dari hasil profil, Auto-ML, dan Olah Data."
-                      className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-200 outline-none focus:border-cyan-500"
-                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <label className={LABEL} htmlFor="report-md">Isi laporan (Markdown)</label>
+                      <div className="mb-1 inline-flex rounded-lg border border-white/[0.07] bg-white/[0.02] p-0.5 text-[11px]">
+                        {(["tulis", "pratinjau"] as const).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setReportView(mode)}
+                            aria-pressed={reportView === mode}
+                            className={`rounded-md px-2.5 py-1 font-medium capitalize transition ${
+                              reportView === mode ? "bg-white/[0.09] text-white" : "text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {mode === "tulis" ? "Tulis" : "Pratinjau"}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {reportView === "tulis" ? (
+                      <textarea
+                        id="report-md"
+                        value={reportMd}
+                        onChange={(e) => setReportMd(e.target.value)}
+                        rows={14}
+                        placeholder="Tulis laporan dalam Markdown, atau klik 'Isi draf otomatis' untuk membuat draf dari hasil profil, Auto-ML, dan Olah Data."
+                        className="field font-mono text-xs leading-relaxed"
+                      />
+                    ) : (
+                      <div className="min-h-[280px] rounded-xl border border-white/[0.07] bg-black/25 p-4 sm:p-5">
+                        {reportMd.trim() ? (
+                          <Markdown content={reportMd} />
+                        ) : (
+                          <p className="text-xs text-slate-500">Belum ada isi laporan. Tulis di mode Tulis atau klik &quot;Isi draf otomatis&quot;.</p>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <p className="text-xs text-slate-500">

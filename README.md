@@ -2,7 +2,7 @@
 
 Gabungan **Second Brain** (AI agent lokal: RAG jurnal, memori, riwayat, web aman, tool deterministik) dan **Data Lab** (AI Data Analyst: profil data, grafik, Auto-ML, Olah Data, laporan DOCX/PDF) dalam satu web app lokal-first.
 
-Stack: **Next.js (React + Node.js)** + **Python FastAPI** + **MySQL 8** + **ChromaDB**, dengan provider LLM setara: **Ollama lokal**, **9Router**, dan **OpenRouter** (siap ditambah).
+Stack: **Next.js (React + Node.js)** + **Python FastAPI** + **MySQL 8** + **ChromaDB**, dengan provider LLM setara: **Ollama lokal** dan **9Router**. Provider OpenRouter masih ada di kode backend (opsional) tetapi tidak ditampilkan di UI.
 
 ## Struktur
 
@@ -31,17 +31,22 @@ myth-ai/
 - **Fase 1 (selesai)**: engine Python gabungan, orchestrator + tool registry, MySQL schema, RAG jurnal + sitasi, test port + test baru.
 - **Fase 2 (selesai)**: layanan API lengkap — grafik otomatis, Auto-ML + model card, Olah Data/Refinery, sandbox Python, laporan DOCX/PDF/MD dengan verifikasi angka, CRUD percakapan + persistensi riwayat chat, penyajian artefak aman.
 - **Fase 3 (selesai)**: UI React lengkap (Myth Chat, Data Lab, Second Brain/Jurnal, Laporan, Pengaturan) dengan proxy BFF `/api/*` → FastAPI, dark mode, dan layout responsif mobile.
-- **Fase berikutnya**: migrasi data lama, rilis LAN/tunnel, penyempurnaan lanjutan.
+- **Penyempurnaan (selesai)**: rename percakapan, pratinjau Markdown laporan, deep link tab/subtab Data Lab, kontrak OpenAPI, skrip backup/restore, smoke test UI, OpenRouter disembunyikan dari UI.
+- **Fase berikutnya**: migrasi data lama (opsional, ditunda), rilis Docker full stack, autentikasi/tunnel untuk akses di luar LAN.
 
 ## UI (Fase 3)
 
 Buka `http://<IP-laptop>:3000`. Semua panggilan browser memakai `/api/...` yang diproksikan server Next.js ke FastAPI (`API_INTERNAL_URL`, default `http://127.0.0.1:8000`) sehingga API tidak perlu diekspos ke LAN.
 
-- **Myth Chat** — pilih model setara (Ollama/9Router/OpenRouter), dataset aktif opsional, riwayat percakapan tersimpan di MySQL, tampilan tool call, artefak, sitasi jurnal, dan badge verifikasi angka.
-- **Data Lab** — unggah/pilih dataset, profil & kualitas data, grafik otomatis, Auto-ML (metrik, perbandingan model, feature importance, model card), Olah Data (pembersihan, CSV bersih, tokenisasi/TF-IDF, insight), sandbox Python, dan pembuat laporan (draf otomatis + unduh PDF/DOCX/MD).
+- **Myth Chat** — pilih model setara (Ollama/9Router), dataset aktif opsional, riwayat percakapan tersimpan di MySQL (bisa diganti judul & dihapus), tampilan tool call, artefak, sitasi jurnal, dan badge verifikasi angka.
+- **Data Lab** — unggah/pilih dataset, profil & kualitas data, grafik otomatis, Auto-ML (metrik, perbandingan model, feature importance, model card), Olah Data (pembersihan, CSV bersih, tokenisasi/TF-IDF, insight), sandbox Python, dan pembuat laporan (draf otomatis, mode Tulis/Pratinjau Markdown, unduh PDF/DOCX/MD). Deep link: `?tab=datalab&sub=automl|refinery|grafik|sandbox|laporan|ringkasan`.
 - **Second Brain** — unggah jurnal PDF/DOCX/TXT/MD, pencarian semantik + kata kunci dengan sitasi halaman, hapus dokumen.
 - **Laporan** — daftar semua laporan, filter dataset, pratinjau markdown + grafik, verifikasi angka, unduh, hapus.
 - **Pengaturan** — status engine/MySQL/provider, default provider/model opsional, tema grafik, daftar model.
+
+### Akses dari HP
+
+HP hanya berperan sebagai browser; seluruh AI (Ollama/9Router), API, MySQL, dan ChromaDB berjalan di laptop. **Jika laptop mati atau offline, Myth AI tidak dapat diakses dari HP.** Untuk akses 24 jam tanpa laptop menyala, aplikasi perlu dipindah ke server yang selalu menyala (VPS/mini PC) dan model memakai API cloud atau mesin GPU sendiri.
 
 ## Konfigurasi
 
@@ -50,7 +55,7 @@ Salin `.env.example` menjadi `.env` di root (untuk Docker Compose) dan `apps/api
 - `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_NAME` — MySQL.
 - `OLLAMA_HOST` — default `http://localhost:11434` (lokal) atau `http://host.docker.internal:11434`.
 - `NINE_ROUTER_BASE_URL`, `NINE_ROUTER_API_KEY` — default `http://localhost:20128/v1`.
-- `OPENROUTER_BASE_URL`, `OPENROUTER_API_KEY` — opsional.
+- `OPENROUTER_BASE_URL`, `OPENROUTER_API_KEY` — opsional, tidak dipakai UI saat ini (disembunyikan).
 - `DEFAULT_PROVIDER`, `DEFAULT_MODEL` — kosong = user memilih model setara di UI/request.
 - `DATALAB_AI_MODEL` — model 9Router untuk fitur Data Lab yang memakai AI (opsional, default `oc/deepseek-v4.1-flash-free`).
 - `API_INTERNAL_URL` — alamat FastAPI yang dipakai proxy BFF Next.js (default `http://127.0.0.1:8000`, Docker `http://api:8000`).
@@ -94,6 +99,23 @@ Service: `mysql` (127.0.0.1:3307), `ollama` (127.0.0.1:11435, GPU), `api` (127.0
 - `POST /rag/journals` (PDF/DOCX/TXT/MD) — index jurnal per halaman.
 - `GET /rag/journals`, `DELETE /rag/journals/{doc_id}`, `GET /rag/search?q=...` — cari jurnal + sitasi halaman.
 
+## Kontrak API
+
+Skema OpenAPI di `packages/contracts/openapi.json` dihasilkan dari FastAPI:
+
+```bash
+apps/api/.venv/bin/python scripts/export_openapi.py
+```
+
+## Backup & Restore
+
+```bash
+scripts/backup.sh                    # simpan ke backups/myth-backup-YYYYMMDD-HHMMSS.tar.gz
+scripts/restore.sh backups/<file>.tar.gz   # menimpa DB + file runtime (hentikan API dulu)
+```
+
+Backup mencakup dump MySQL `myth_ai` serta file runtime (`journals` + Chroma, `artifacts`, `reports`, `data`, `workspace`). Folder `backups/` di-ignore git.
+
 ## Testing
 
 ```bash
@@ -101,11 +123,14 @@ cd apps/api
 .venv/bin/python -m pytest -q
 ```
 
-Tes mencakup tool deterministik + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), provider layer, RAG jurnal + sitasi, endpoint API Fase 1–2, verifikasi angka, dan model card.
+Tes mencakup tool deterministik + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), provider layer, RAG jurnal + sitasi, endpoint API Fase 1–2 (termasuk rename percakapan), verifikasi angka, dan model card.
 
-Cek frontend:
+Cek frontend & smoke test UI (butuh web + API berjalan dan Chrome/Chromium):
 
 ```bash
 cd apps/web
 npx tsc --noEmit && npx eslint src && npm run build
+
+cd ../..
+scripts/smoke_ui.sh   # BASE_URL=http://127.0.0.1:3000 CHROME=/opt/google/chrome/chrome
 ```

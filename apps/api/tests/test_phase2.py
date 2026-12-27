@@ -124,6 +124,12 @@ def test_conversations_crud_and_persistence(monkeypatch):
     assert created.status_code == 200, created.text
     cid = created.json()["id"]
     try:
+        renamed = client.patch(f"/conversations/{cid}", json={"title": "Judul baru"})
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["title"] == "Judul baru"
+        assert client.patch(f"/conversations/{cid}", json={"title": "   "}).status_code == 400
+        assert client.patch("/conversations/99999999", json={"title": "X"}).status_code == 404
+
         monkeypatch.setattr(main, "get_provider", lambda name, settings=None: SimpleNamespace(name=name))
 
         def fake_run_turn(messages, user_input, **kwargs):

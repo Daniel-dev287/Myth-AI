@@ -118,6 +118,10 @@ class ConversationRequest(BaseModel):
     title: Optional[str] = None
 
 
+class ConversationUpdateRequest(BaseModel):
+    title: str = ""
+
+
 def _load_dataset(dataset_id: str):
     row = myth_store.get_dataset(str(dataset_id or "").strip())
     if not row:
@@ -524,6 +528,16 @@ def create_conversation(req: ConversationRequest | None = None) -> Dict[str, Any
 def conversations() -> Dict[str, Any]:
     return {"conversations": myth_store.list_conversations()}
 
+
+@app.patch("/conversations/{conversation_id}")
+def rename_conversation(conversation_id: int, req: ConversationUpdateRequest) -> Dict[str, Any]:
+    if not myth_store.get_conversation(conversation_id):
+        raise HTTPException(status_code=404, detail="Percakapan tidak ditemukan.")
+    title = (req.title or "").strip()[:120]
+    if not title:
+        raise HTTPException(status_code=400, detail="Judul percakapan tidak boleh kosong.")
+    myth_store.update_conversation(conversation_id, title=title)
+    return myth_store.get_conversation(conversation_id) or {"id": conversation_id, "title": title}
 
 @app.get("/conversations/{conversation_id}/messages")
 def conversation_detail(conversation_id: int) -> Dict[str, Any]:
