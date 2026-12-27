@@ -1,0 +1,13 @@
+.env
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+tests
+journals/uploads
+journals/.chroma
+journals/index.json
+data
+artifacts
+reports
+workspace

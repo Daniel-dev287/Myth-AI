@@ -1,0 +1,839 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "list_files",
+      "description": "Lihat isi folder di dalam workplace. Path relatif, dibatasi sandbox.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "subdir": {
+            "type": "string",
+            "description": "Subfolder relatif di dalam workplace (default '.')",
+            "maxLength": 300
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_file",
+      "description": "Baca file teks di workplace dengan batas ukuran dan pagination offset/max_bytes.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 50000000
+          },
+          "max_bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000000
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "write_file",
+      "description": "Tulis file teks di workplace secara atomic. overwrite default false; create_parents default false.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 2000000
+          },
+          "overwrite": {
+            "type": "boolean"
+          },
+          "create_parents": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "create_folder",
+      "description": "Buat folder baru di dalam workplace. parents default true untuk membuat parent.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "parents": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_document",
+      "description": "Baca dokumen .pdf/.docx/.xlsx/.xls/.csv/.pptx di workplace dengan batas halaman/karakter/baris.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "max_chars": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 6000
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "web_search",
+      "description": "Cari snippet di internet. Hasil berupa snippet terpisah dari isi halaman.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "web_fetch",
+      "description": "Buka halaman web http/https dengan verifikasi TLS, proteksi SSRF, batas byte, dan validasi content-type.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "url"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "search_chat_history",
+      "description": "Cari riwayat percakapan pada conversation aktif secara literal.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "remember",
+      "description": "Simpan fakta/preferensi/identitas user ke memori jangka panjang conversation ini.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "preference",
+              "identity",
+              "todo",
+              "note"
+            ]
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": [
+          "content"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "recall_memory",
+      "description": "Cari memori yang relevan dengan query pada conversation aktif.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_memories",
+      "description": "Lihat daftar memori yang tersimpan pada conversation aktif.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "index_documents",
+      "description": "Index file teks/dokumen di workplace ke vector store (ChromaDB) untuk pencarian semantik.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "search_knowledge",
+      "description": "Cari potongan dokumen relevan dari index RAG berdasarkan query semantik.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "top_k": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "analyze_data",
+      "description": "Profil lengkap file CSV/XLSX/XLS di workplace: ringkasan kolom, statistik numerik, kualitas data (missing/duplikat/konstan), korelasi Pearson, dan opsional grafik. Pilih sheet untuk Excel multi-sheet.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "sheet": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "chart": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "query_data",
+      "description": "Filter, group/agregasi, urutkan, dan batasi baris data CSV/Excel di workplace. Bisa simpan hasil lengkap ke file CSV/XLSX.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "sheet": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "filter_column": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "filter_operator": {
+            "type": "string",
+            "enum": [
+              "==",
+              "!=",
+              ">",
+              ">=",
+              "<",
+              "<=",
+              "contains"
+            ]
+          },
+          "filter_value": {
+            "description": "Nilai pembanding filter; bisa string, angka, boolean, atau null. Angka/boolean/tanggal dikonversi otomatis.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "group_by": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "agg_column": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "agg_func": {
+            "type": "string",
+            "enum": [
+              "sum",
+              "mean",
+              "count",
+              "min",
+              "max",
+              "median"
+            ]
+          },
+          "sort_by": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "ascending": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "save_to": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "plot_data",
+      "description": "Buat grafik dari CSV/Excel di workplace dan simpan PNG ke charts/. Mendukung bar, line, scatter, histogram, box, pie, dan corr_heatmap; bisa memilih sheet, kolom, agregasi, dan judul.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "chart_type": {
+            "type": "string",
+            "enum": [
+              "bar",
+              "line",
+              "scatter",
+              "histogram",
+              "box",
+              "pie",
+              "corr_heatmap"
+            ]
+          },
+          "x_column": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "y_column": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "agg": {
+            "type": "string",
+            "enum": [
+              "sum",
+              "mean",
+              "count",
+              "min",
+              "max",
+              "median"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "sheet": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "analyze_stats",
+      "description": "Analisis statistik lanjutan CSV/Excel: summary (statistik deskriptif), t_test (2 grup atau paired), anova (one-way), correlation (Pearson & Spearman), regression (linear sederhana), chi_square (2 kolom kategori), normality (Jarque-Bera). Hasil berisi statistik uji dan p-value.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "t_test",
+              "anova",
+              "correlation",
+              "regression",
+              "chi_square",
+              "normality"
+            ]
+          },
+          "x_column": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "y_column": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "paired": {
+            "type": "boolean"
+          },
+          "alpha": {
+            "type": "number",
+            "minimum": 0.0001,
+            "maximum": 0.5
+          },
+          "sheet": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "analyze_pipeline",
+      "description": "Pipeline analisis sekali jalan untuk CSV/Excel: profil & kualitas data, group/agregasi (bisa beberapa kolom grup), uji statistik (ANOVA/t-test/korelasi/regresi), grafik (bar/box/histogram/scatter/pie/line/heatmap), export CSV/XLSX, dan komparasi multi-sheet. Panggil ini untuk laporan analisis multi-langkah agar hemat panggilan model.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "sheet": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "group_by": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "value_column": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "extra_groups": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600
+          },
+          "x_column": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "y_column": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "agg": {
+            "type": "string",
+            "enum": [
+              "sum",
+              "mean",
+              "count",
+              "min",
+              "max",
+              "median"
+            ]
+          },
+          "compare_sheet": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "compare_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "chart_types": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "export_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "alpha": {
+            "type": "number",
+            "minimum": 0.0001,
+            "maximum": 0.5
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "search_journals",
+      "description": "Cari potongan jurnal ilmiah di pustaka RAG dan kembalikan sitasi (judul, penulis, tahun, halaman).",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "top_k": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "dataset_profile",
+      "description": "Profil lengkap dataset CSV/Excel yang sudah diunggah: baris, kolom, kualitas data, statistik, korelasi.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "dataset_id"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "automl_train",
+      "description": "Latih model Auto-ML pada dataset untuk target tertentu (klasifikasi/regresi) dan kembalikan metrik, feature importance, model card.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "task": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "classification",
+              "regression"
+            ]
+          },
+          "use_ai": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "target"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "refinery_run",
+      "description": "Jalankan Olah Data: pembersihan, tokenisasi/TF-IDF, feature importance, dan insight.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "target": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "use_ai": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "dataset_id"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "run_python_sandbox",
+      "description": "Jalankan kode Python analisis di sandbox tanpa jaringan dengan dataset sebagai df.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "dataset_id",
+          "code"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "generate_report",
+      "description": "Buat laporan Word (.docx) dan PDF dari teks markdown analisis untuk dataset.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150
+          },
+          "markdown": {
+            "type": "string",
+            "minLength": 40
+          }
+        },
+        "required": [
+          "dataset_id",
+          "title",
+          "markdown"
+        ]
+      }
+    }
+  }
+]

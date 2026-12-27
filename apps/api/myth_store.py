@@ -1,0 +1,271 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+import db_tools
+
+logger = logging.getLogger(__name__)
+
+ROOT = Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get("MYTH_DATA_DIR", str(ROOT / "data")))
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _dumps(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, default=str)
+
+
+def _loads(text: Any) -> Any:
+    if isinstance(text, (dict, list)):
+        return text
+    if not text:
+        return {}
+    try:
+        return json.loads(text)
+    except Exception:
+        return {}
+
+
+def ensure_myth_schema() -> bool:
+    conn = db_tools.get_connection()
+    if not conn:
+        return False
+    cur = None
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS myth_datasets (
+                id VARCHAR(64) PRIMARY KEY,
+                name VARCHAR(255) NOT NULL,
+                path VARCHAR(1024) NOT NULL,
+                sha256 VARCHAR(64) NOT NULL,
+                `rows` BIGINT NOT NULL DEFAULT 0,
+                `cols` INT NOT NULL DEFAULT 0,
+                profile_json LONGTEXT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS myth_ml_runs (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                dataset_id VARCHAR(64) NOT NULL,
+                target VARCHAR(255) NOT NULL,
+                task VARCHAR(50) NOT NULL,
+                results_json LONGTEXT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_myth_ml_dataset (dataset_id, id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS myth_refinery_runs (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                dataset_id VARCHAR(64) NOT NULL,
+                target VARCHAR(255) NOT NULL,
+                results_json LONGTEXT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_myth_refinery_dataset (dataset_id, id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS myth_reports (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                dataset_id VARCHAR(64) NOT NULL,
+                title VARCHAR(255) NOT NULL,
+                markdown MEDIUMTEXT NULL,
+                docx_path VARCHAR(1024) NULL,
+                pdf_path VARCHAR(1024) NULL,
+                md_path VARCHAR(1024) NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_myth_reports_dataset (dataset_id, id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS myth_rag_documents (
+                doc_id VARCHAR(64) PRIMARY KEY,
+                title VARCHAR(512) NOT NULL,
+                authors VARCHAR(512) NULL,
+                year VARCHAR(16) NULL,
+                filename VARCHAR(512) NULL,
+                path VARCHAR(1024) NULL,
+                pages INT NOT NULL DEFAULT 0,
+                chunks INT NOT NULL DEFAULT 0,
+                backend VARCHAR(32) NULL,
+                indexed_at VARCHAR(64) NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS myth_settings (
+                k VARCHAR(100) PRIMARY KEY,
+                v LONGTEXT NULL,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """)
+        conn.commit()
+        return True
+    except Exception as exc:
+        logger.warning("Gagal membuat schema Myth: %s", exc)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return False
+    finally:
+        db_tools._close(conn, cur)
+
+
+def _query(sql: str, params: tuple = (), fetch: str = "all") -> Any:
+    conn = db_tools.get_connection()
+    if not conn:
+        return None
+    cur = None
+    try:
+        cur = conn.cursor(dictionary=True)
+        cur.execute(sql, params)
+        if fetch == "all":
+            return cur.fetchall()
+        if fetch == "one":
+            return cur.fetchone()
+        conn.commit()
+        return cur.lastrowid
+    except Exception as exc:
+        logger.warning("Query Myth gagal: %s", exc)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return None
+    finally:
+        db_tools._close(conn, cur)
+
+
+def save_dataset(*, id: str, name: str, path: str, sha256: str, rows: int, cols: int,
+                 profile: dict[str, Any]) -> bool:
+    res = _query(
+        """INSERT INTO myth_datasets (id, name, path, sha256, `rows`, `cols`, profile_json)
+           VALUES (%s, %s, %s, %s, %s, %s, %s)
+           ON DUPLICATE KEY UPDATE name=VALUES(name), path=VALUES(path), sha256=VALUES(sha256),
+             `rows`=VALUES(`rows`), `cols`=VALUES(`cols`), profile_json=VALUES(profile_json)""",
+        (id, name, path, sha256, int(rows), int(cols), _dumps(profile)), fetch="exec",
+    )
+    return res is not None
+
+
+def get_dataset(dataset_id: str) -> Optional[dict[str, Any]]:
+    row = _query("SELECT * FROM myth_datasets WHERE id=%s", (dataset_id,), fetch="one")
+    if row:
+        row = dict(row)
+        row["profile"] = _loads(row.get("profile_json"))
+    return row
+
+
+def list_datasets() -> list[dict[str, Any]]:
+    rows = _query("SELECT * FROM myth_datasets ORDER BY created_at DESC, id DESC") or []
+    out = []
+    for row in rows:
+        item = dict(row)
+        item["profile"] = _loads(item.get("profile_json"))
+        out.append(item)
+    return out
+
+
+def delete_dataset(dataset_id: str) -> bool:
+    return _query("DELETE FROM myth_datasets WHERE id=%s", (dataset_id,), fetch="exec") is not None
+
+
+def save_ml_run(*, dataset_id: str, target: str, task: str, results: dict[str, Any]) -> Optional[int]:
+    return _query(
+        "INSERT INTO myth_ml_runs (dataset_id, target, task, results_json) VALUES (%s, %s, %s, %s)",
+        (dataset_id, target, task, _dumps(results)), fetch="exec",
+    )
+
+
+def latest_ml_run(dataset_id: str) -> Optional[dict[str, Any]]:
+    row = _query("SELECT * FROM myth_ml_runs WHERE dataset_id=%s ORDER BY id DESC LIMIT 1", (dataset_id,), fetch="one")
+    if row:
+        row = dict(row)
+        row["results"] = _loads(row.get("results_json"))
+    return row
+
+
+def save_refinery_run(*, dataset_id: str, target: str, results: dict[str, Any]) -> Optional[int]:
+    return _query(
+        "INSERT INTO myth_refinery_runs (dataset_id, target, results_json) VALUES (%s, %s, %s)",
+        (dataset_id, target, _dumps(results)), fetch="exec",
+    )
+
+
+def latest_refinery_run(dataset_id: str) -> Optional[dict[str, Any]]:
+    row = _query("SELECT * FROM myth_refinery_runs WHERE dataset_id=%s ORDER BY id DESC LIMIT 1", (dataset_id,), fetch="one")
+    if row:
+        row = dict(row)
+        row["results"] = _loads(row.get("results_json"))
+    return row
+
+
+def save_report(*, dataset_id: str, title: str, markdown: str, docx_path: str, pdf_path: str,
+                md_path: str) -> Optional[int]:
+    return _query(
+        "INSERT INTO myth_reports (dataset_id, title, markdown, docx_path, pdf_path, md_path) VALUES (%s, %s, %s, %s, %s, %s)",
+        (dataset_id, title, markdown, docx_path, pdf_path, md_path), fetch="exec",
+    )
+
+
+def list_reports(dataset_id: Optional[str] = None) -> list[dict[str, Any]]:
+    if dataset_id:
+        rows = _query("SELECT id, dataset_id, title, docx_path, pdf_path, md_path, created_at FROM myth_reports WHERE dataset_id=%s ORDER BY id DESC", (dataset_id,)) or []
+    else:
+        rows = _query("SELECT id, dataset_id, title, docx_path, pdf_path, md_path, created_at FROM myth_reports ORDER BY id DESC") or []
+    return [dict(r) for r in rows]
+
+
+def get_report(report_id: int) -> Optional[dict[str, Any]]:
+    row = _query("SELECT * FROM myth_reports WHERE id=%s", (report_id,), fetch="one")
+    return dict(row) if row else None
+
+
+def save_rag_document(record: dict[str, Any]) -> bool:
+    return _query(
+        """INSERT INTO myth_rag_documents (doc_id, title, authors, year, filename, path, pages, chunks, backend, indexed_at)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+           ON DUPLICATE KEY UPDATE title=VALUES(title), authors=VALUES(authors), year=VALUES(year),
+             filename=VALUES(filename), path=VALUES(path), pages=VALUES(pages), chunks=VALUES(chunks),
+             backend=VALUES(backend), indexed_at=VALUES(indexed_at)""",
+        (record.get("doc_id"), record.get("title"), record.get("authors"), str(record.get("year") or ""),
+         record.get("filename"), record.get("path"), int(record.get("pages") or 0), int(record.get("chunks") or 0),
+         record.get("backend"), record.get("indexed_at")), fetch="exec",
+    ) is not None
+
+
+def list_rag_documents() -> list[dict[str, Any]]:
+    rows = _query("SELECT * FROM myth_rag_documents ORDER BY created_at DESC") or []
+    return [dict(r) for r in rows]
+
+
+def delete_rag_document(doc_id: str) -> bool:
+    return _query("DELETE FROM myth_rag_documents WHERE doc_id=%s", (doc_id,), fetch="exec") is not None
+
+
+def get_setting(key: str, default: Any = None) -> Any:
+    row = _query("SELECT v FROM myth_settings WHERE k=%s", (key,), fetch="one")
+    if not row:
+        return default
+    try:
+        return json.loads(row["v"])
+    except Exception:
+        return row["v"]
+
+
+def set_setting(key: str, value: Any) -> bool:
+    return _query(
+        "INSERT INTO myth_settings (k, v) VALUES (%s, %s) ON DUPLICATE KEY UPDATE v=VALUES(v)",
+        (key, _dumps(value)), fetch="exec",
+    ) is not None
