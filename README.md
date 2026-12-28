@@ -174,3 +174,54 @@ npx tsc --noEmit && npx eslint src && npm run build
 cd ../..
 scripts/smoke_ui.sh   # login, semua tab, dan logout; BASE_URL/CHROME bisa dioverride
 ```
+
+### Catatan untuk shell fish
+
+Contoh di README memakai syntax bash. Kalau shell kamu fish, padanan cepatnya:
+
+| Bash | Fish |
+|---|---|
+| `PASS=$(grep ...)` | `set PASS (grep ...)` |
+| `VAR=value cmd` | `env VAR=value cmd` |
+| `for i in 1 2 3; do ...; done` | `for i in 1 2 3` … `end` |
+| `$(cmd)` subshell | `(cmd)` |
+
+Versi fish untuk verifikasi auth manual (jalankan dari root repo saat web + API hidup):
+
+```fish
+# health publik vs endpoint protected
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health    # 200
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/datasets   # 401
+
+# login password benar + simpan cookie
+set PASS (grep '^APP_PASSWORD=' .env | cut -d= -f2-)
+curl -s -c /tmp/myth-cookies.txt -o /dev/null -w '%{http_code}\n' \
+  -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:3000' \
+  -d "{\"password\":\"$PASS\"}" http://127.0.0.1:3000/api/auth/login          # 200
+
+# endpoint protected dengan sesi
+curl -s -b /tmp/myth-cookies.txt -o /dev/null -w '%{http_code}\n' \
+  http://127.0.0.1:3000/api/datasets                                          # 200
+
+# rate limit login: 401 x5 lalu 429
+for i in (seq 6)
+  curl -s -o /dev/null -w '%{http_code} ' \
+    -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:3000' \
+    -H 'X-Forwarded-For: 198.51.100.77' -d '{"password":"salah"}' \
+    http://127.0.0.1:3000/api/auth/login
+end; echo
+
+# logout lalu pastikan endpoint kembali 401
+curl -s -b /tmp/myth-cookies.txt -c /tmp/myth-cookies.txt -o /dev/null -w '%{http_code}\n' \
+  -X POST -H 'Origin: http://127.0.0.1:3000' http://127.0.0.1:3000/api/auth/logout   # 200
+curl -s -b /tmp/myth-cookies.txt -o /dev/null -w '%{http_code}\n' \
+  http://127.0.0.1:3000/api/datasets                                          # 401
+
+# token internal API langsung (tanpa lewat web)
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/datasets       # 401
+set TOKEN (grep '^INTERNAL_API_TOKEN=' .env | cut -d= -f2-)
+curl -s -o /dev/null -w '%{http_code}\n' -H "X-Internal-Token: $TOKEN" \
+  http://127.0.0.1:8000/datasets                                              # 200
+```
+
+Catatan: URL `/api/` (dengan trailing slash) membalas `308` redirect ke `/api` — perilaku normal Next.js untuk route catch-all, bukan error.
