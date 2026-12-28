@@ -135,13 +135,13 @@ class OpenAICompatProvider(BaseProvider):
         self.api_key = api_key
         self.settings = settings or get_settings()
 
-    def _client(self):
+    def _client(self, timeout: Optional[float] = None):
         from openai import OpenAI
 
         return OpenAI(
             base_url=self.base_url,
             api_key=self.api_key or "not-needed",
-            timeout=self.settings.ollama_timeout,
+            timeout=timeout if timeout is not None else self.settings.ollama_timeout,
             max_retries=0,
         )
 
@@ -149,7 +149,8 @@ class OpenAICompatProvider(BaseProvider):
         if self.name == PROVIDER_OPENROUTER and not self.api_key:
             return []
         try:
-            client = self._client()
+            # Daftar model harus cepat; jangan sampai UI menunggu 120 dtk bila provider sedang mati.
+            client = self._client(timeout=min(float(self.settings.ollama_timeout), 8.0))
             res = client.models.list()
             return sorted({str(m.id) for m in (res.data or []) if getattr(m, "id", None)})
         except Exception as exc:

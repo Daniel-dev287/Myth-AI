@@ -7,6 +7,7 @@ import resource
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -31,8 +32,18 @@ class SandboxResult:
     code: str = ""
 
 
+def _sandbox_python() -> tuple[Path, Path | None]:
+    """Python untuk sandbox: virtualenv proyek bila ada, jika tidak Python aktif (mis. di dalam Docker)."""
+    venv = (config.ROOT / ".venv").resolve()
+    venv_py = venv / "bin" / "python"
+    if venv_py.exists():
+        return venv_py, venv
+    return Path(sys.executable).resolve(), None
+
+
 def bwrap_available() -> bool:
-    return shutil.which("bwrap") is not None and (config.ROOT / ".venv" / "bin" / "python").exists()
+    python_bin, _ = _sandbox_python()
+    return shutil.which("bwrap") is not None and python_bin.exists()
 
 
 def _limit_resources(timeout: int, memory_mb: int):
@@ -50,8 +61,7 @@ def _limit_resources(timeout: int, memory_mb: int):
 
 
 def _bwrap_cmd(workdir: Path, data_csv: Path, timeout: int, memory_mb: int) -> list[str]:
-    venv = (config.ROOT / ".venv").resolve()
-    venv_py = venv / "bin" / "python"
+    venv_py, venv = _sandbox_python()
     runner = (config.ROOT / "sandbox_runner.py").resolve()
     cmd: list[str] = [
         "bwrap", "--die-with-parent", "--new-session",
@@ -63,13 +73,16 @@ def _bwrap_cmd(workdir: Path, data_csv: Path, timeout: int, memory_mb: int) -> l
     for sysdir in ("/bin", "/sbin", "/lib", "/lib64"):
         if Path(sysdir).exists():
             cmd += ["--ro-bind", sysdir, sysdir]
+    if venv is not None:
+        cmd += ["--ro-bind", str(venv), str(venv)]
     cmd += [
-        "--ro-bind", str(venv), str(venv),
         "--ro-bind", str(runner), "/runner/sandbox_runner.py",
         "--ro-bind", str(data_csv), "/data/input.csv",
         "--bind", str(workdir), "/work",
         "--dev", "/dev",
-        "--proc", "/proc",
+        # Di dalam Docker, mounting procfs baru ditolak kernel (userns bertingkat);
+        # bind /proc read-only sudah cukup untuk pustaka Python/NumPy.
+        *(["--ro-bind", "/proc", "/proc"] if Path("/.dockerenv").exists() else ["--proc", "/proc"]),
         "--tmpfs", "/tmp",
         "--chdir", "/work",
         "--clearenv",
@@ -100,7 +113,7 @@ def run_python(code: str, dataset: dict, df=None, *, timeout: int | None = None,
         return SandboxResult(ok=False, error="Kode kosong.", code=code)
     if not bwrap_available():
         raise SandboxUnavailable(
-            "Sandbox tidak tersedia: butuh 'bwrap' (bubblewrap) dan virtualenv .venv di folder proyek."
+            "Sandbox tidak tersedia: butuh 'bwrap' (bubblewrap) dan Python proyek."
         )
 
     data_csv = data_utils.canonical_csv(dataset, df)

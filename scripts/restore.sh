@@ -57,11 +57,6 @@ find_mysql_container() {
 }
 
 CONTAINER="$(find_mysql_container)"
-if [ -z "$CONTAINER" ] && [ "$DB_HOST" = "127.0.0.1" ] && [ "$DB_PORT" = "3306" ]; then
-  if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx 'ai_mysql'; then
-    CONTAINER="ai_mysql"
-  fi
-fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

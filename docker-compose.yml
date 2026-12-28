@@ -1,3 +1,5 @@
+name: myth-ai
+
 services:
   mysql:
     image: ${MYSQL_IMAGE:-mysql:8.4.4}
@@ -47,48 +49,71 @@ services:
       retries: 30
     restart: unless-stopped
 
+  ollama-setup:
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
+    container_name: myth_ollama_setup
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      MODEL_NAME: ${MODEL_NAME:-qwen3.5:4b}
+      EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
+    entrypoint: ["/bin/sh", "-c", "ollama pull \"$$MODEL_NAME\" && ollama pull \"$$EMBED_MODEL\""]
+    restart: "no"
+
   api:
     build: ./apps/api
     container_name: myth_api
     depends_on:
       mysql:
         condition: service_healthy
+      ollama-setup:
+        condition: service_completed_successfully
+    # Host network dipakai agar container bisa mengakses Ollama, MySQL, dan 9Router di localhost host
+    # (firewall host di laptop ini memblokir koneksi container bridge -> host).
+    network_mode: host
+    command: ["uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000"]
+    # Jalankan sebagai UID/GID host agar bind mount runtime (journals/data/reports) bisa ditulis.
+    user: "${MYTH_UID:-1000}:${MYTH_GID:-1000}"
     environment:
-      DB_HOST: mysql
-      DB_PORT: 3306
+      HOME: /tmp
+      TMPDIR: /tmp
+      MPLCONFIGDIR: /tmp/mpl
+      DB_HOST: 127.0.0.1
+      DB_PORT: ${MYSQL_HOST_PORT:-3307}
       DB_USER: ${DB_USER:?Set DB_USER di .env}
       DB_PASS: ${DB_PASS:?Set DB_PASS di .env}
       DB_NAME: ${DB_NAME:-myth_ai}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
-      OLLAMA_HOST: http://host.docker.internal:11434
+      OLLAMA_HOST: http://127.0.0.1:${OLLAMA_HOST_PORT:-11435}
       OLLAMA_TIMEOUT: ${OLLAMA_TIMEOUT:-120}
       MODEL_NAME: ${MODEL_NAME:-qwen3.5:4b}
       EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
-      NINE_ROUTER_BASE_URL: http://host.docker.internal:20128/v1
+      NINE_ROUTER_BASE_URL: ${NINE_ROUTER_BASE_URL_DOCKER:-http://127.0.0.1:20128/v1}
       NINE_ROUTER_API_KEY: ${NINE_ROUTER_API_KEY:-}
-      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       DATALAB_AI_MODEL: ${DATALAB_AI_MODEL:-oc/deepseek-v4.1-flash-free}
       JOURNALS_DIR: /app/journals
       WORKPLACE_DIR: /app/workspace
+      DB_PATH: /app/data/app.db
       MAX_ANALYSIS_ROWS: ${MAX_ANALYSIS_ROWS:-100000}
       PYTHONUNBUFFERED: "1"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    # Bubblewrap butuh user namespace; profil seccomp default membatasi clone(CLONE_NEWUSER).
+    security_opt:
+      - seccomp:unconfined
+      - apparmor:unconfined
     volumes:
       - ./apps/api/journals:/app/journals
       - ./apps/api/workspace:/app/workspace
       - ./apps/api/data:/app/data
       - ./apps/api/artifacts:/app/artifacts
       - ./apps/api/reports:/app/reports
-    ports:
-      - "127.0.0.1:8000:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 15s
+      start_period: 20s
     mem_limit: 2g
     cpus: "2.0"
     restart: unless-stopped
@@ -98,12 +123,14 @@ services:
     container_name: myth_web
     depends_on:
       api:
-        condition: service_started
+        condition: service_healthy
+    # Host network: web mengakses API lewat 127.0.0.1:8000 dan bind langsung ke 0.0.0.0:WEB_PORT.
+    network_mode: host
     environment:
-      API_INTERNAL_URL: http://api:8000
+      API_INTERNAL_URL: http://127.0.0.1:8000
       NODE_ENV: production
-    ports:
-      - "0.0.0.0:${WEB_PORT:-3000}:3000"
+      HOSTNAME: 0.0.0.0
+      PORT: ${WEB_PORT:-3000}
     mem_limit: 512m
     cpus: "1.0"
     restart: unless-stopped

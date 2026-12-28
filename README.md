@@ -32,7 +32,8 @@ myth-ai/
 - **Fase 2 (selesai)**: layanan API lengkap — grafik otomatis, Auto-ML + model card, Olah Data/Refinery, sandbox Python, laporan DOCX/PDF/MD dengan verifikasi angka, CRUD percakapan + persistensi riwayat chat, penyajian artefak aman.
 - **Fase 3 (selesai)**: UI React lengkap (Myth Chat, Data Lab, Second Brain/Jurnal, Laporan, Pengaturan) dengan proxy BFF `/api/*` → FastAPI, dark mode, dan layout responsif mobile.
 - **Penyempurnaan (selesai)**: rename percakapan, pratinjau Markdown laporan, deep link tab/subtab Data Lab, kontrak OpenAPI, skrip backup/restore, smoke test UI, OpenRouter disembunyikan dari UI.
-- **Fase berikutnya**: migrasi data lama (opsional, ditunda), rilis Docker full stack, autentikasi/tunnel untuk akses di luar LAN.
+- **Docker full stack (selesai & terverifikasi)**: `mysql`, `ollama` (GPU), `ollama-setup`, `api`, `web` berjalan end-to-end; chat, sandbox Python, laporan PDF/DOCX, upload dataset, backup, dan smoke test UI lulus di Docker.
+- **Fase berikutnya**: migrasi data lama (opsional, ditunda), autentikasi/tunnel untuk akses di luar LAN.
 
 ## UI (Fase 3)
 
@@ -58,7 +59,7 @@ Salin `.env.example` menjadi `.env` di root (untuk Docker Compose) dan `apps/api
 - `OPENROUTER_BASE_URL`, `OPENROUTER_API_KEY` — opsional, tidak dipakai UI saat ini (disembunyikan).
 - `DEFAULT_PROVIDER`, `DEFAULT_MODEL` — kosong = user memilih model setara di UI/request.
 - `DATALAB_AI_MODEL` — model 9Router untuk fitur Data Lab yang memakai AI (opsional, default `oc/deepseek-v4.1-flash-free`).
-- `API_INTERNAL_URL` — alamat FastAPI yang dipakai proxy BFF Next.js (default `http://127.0.0.1:8000`, Docker `http://api:8000`).
+- `API_INTERNAL_URL` — alamat FastAPI yang dipakai proxy BFF Next.js (default `http://127.0.0.1:8000`, juga dipakai container web saat host network).
 - `JOURNALS_DIR`, `WORKPLACE_DIR` — penyimpanan dokumen dan workplace.
 
 ## Menjalankan (pengembangan lokal)
@@ -73,13 +74,21 @@ npm run dev -- --hostname 0.0.0.0 --port 3000
 
 Akses dari perangkat lain di WiFi yang sama: `http://<IP-laptop>:3000`. Browser hanya memanggil `/api/...` (same-origin) yang diteruskan server Next.js ke FastAPI `127.0.0.1:8000`; API tidak diekspos langsung.
 
-## Deployment Docker
+## Deployment Docker (full stack)
 
 ```bash
 docker compose up -d --build
 ```
 
-Service: `mysql` (127.0.0.1:3307), `ollama` (127.0.0.1:11435, GPU), `api` (127.0.0.1:8000), `web` (0.0.0.0:3000).
+Service: `mysql` (127.0.0.1:3307), `ollama` (127.0.0.1:11435, GPU), `api` (127.0.0.1:8000), `web` (0.0.0.0:3000). Semua service memakai `restart: unless-stopped` sehingga hidup lagi setelah reboot selama Docker daemon aktif.
+
+- **Ollama**: service `ollama-setup` otomatis menjalankan `ollama pull qwen3.5:4b` dan `nomic-embed-text` ke volume `myth_ollama_data`; API memakai `http://ollama:11434`. GPU NVIDIA diteruskan lewat reservasi device Compose.
+- **Model & data**: database di volume `myth_mysql_data`; file runtime di bind mount `apps/api/{journals,data,artifacts,reports,workspace}`. API berjalan sebagai UID/GID host (`MYTH_UID`/`MYTH_GID`, default `1000:1000`) supaya folder bind mount bisa ditulis; sesuaikan di `.env` bila UID user berbeda.
+- **9Router**: API mengakses 9Router di host lewat `http://host.docker.internal:20128/v1` (pastikan 9Router listen di `0.0.0.0`, bukan hanya `127.0.0.1`).
+- **Sandbox Python**: tetap memakai bubblewrap (`bwrap`) di dalam container dengan `seccomp/apparmor: unconfined`; `/proc` di-bind read-only karena mounting procfs baru ditolak kernel di dalam Docker.
+- **Backup/restore**: `scripts/backup.sh` mendeteksi container MySQL lewat `DB_PORT` di `.env` (Docker: `3307`) dan menyertakan dump MySQL + file runtime termasuk `data/app.db`.
+
+Hentikan stack: `docker compose down` (data tetap aman di volume/bind mount).
 
 ## API Utama
 
