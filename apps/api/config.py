@@ -106,6 +106,11 @@ class Settings:
     nine_router_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_api_key: str = ""
+
+    internal_api_token: str = ""
+    max_upload_mb: int = 100
+    max_json_body_bytes: int = 2 * 1024 * 1024
+
     journals_dir: Path = PROJECT_ROOT / "journals"
     journal_collection: str = "journal_chunks"
     default_provider: str = ""
@@ -180,6 +185,11 @@ def get_settings() -> Settings:
         nine_router_api_key=_env_str("NINE_ROUTER_API_KEY", os.environ.get("API_KEY", "")),
         openrouter_base_url=_env_str("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/"),
         openrouter_api_key=_env_str("OPENROUTER_API_KEY", ""),
+
+        internal_api_token=_env_str("INTERNAL_API_TOKEN", ""),
+        max_upload_mb=_env_int("MAX_UPLOAD_MB", 100, 1, 1024),
+        max_json_body_bytes=_env_int("MAX_JSON_BODY_BYTES", 2 * 1024 * 1024, 1024, 10 * 1024 * 1024),
+
         journals_dir=_resolve_path(os.environ.get("JOURNALS_DIR", ""), "journals"),
         journal_collection=_env_str("JOURNAL_COLLECTION", "journal_chunks"),
         default_provider=_env_str("DEFAULT_PROVIDER", ""),

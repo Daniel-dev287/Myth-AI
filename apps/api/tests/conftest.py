@@ -9,8 +9,20 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from config import get_settings
 from datalab import config
 from datalab import storage
+
+
+@pytest.fixture(autouse=True)
+def default_api_env(monkeypatch):
+    """Nilai default yang stabil untuk test; token internal diuji terpisah."""
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "")
+    monkeypatch.setenv("MAX_UPLOAD_MB", "100")
+    monkeypatch.setenv("MAX_JSON_BODY_BYTES", str(2 * 1024 * 1024))
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture

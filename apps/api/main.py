@@ -3,14 +3,16 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import secrets
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 import config
@@ -56,7 +58,7 @@ app.add_middleware(
 
 ALLOWED_DATA_EXT = {".csv", ".tsv", ".txt", ".xlsx", ".xlsm"}
 ALLOWED_JOURNAL_EXT = {".pdf", ".docx", ".txt", ".md"}
-MAX_UPLOAD_BYTES = 150 * 1024 * 1024
+UPLOAD_CHUNK_SIZE = 1024 * 1024
 
 
 def _safe_name(name: str) -> str:
@@ -67,6 +69,86 @@ def _safe_name(name: str) -> str:
 
 def _settings():
     return config.get_settings()
+
+
+@app.middleware("http")
+async def internal_token_middleware(request: Request, call_next):
+    """Lindungi API internal dan batasi ukuran body request."""
+    if request.method == "OPTIONS":
+        return await call_next(request)
+    if request.method in ("POST", "PUT", "PATCH"):
+        settings = _settings()
+        raw_length = request.headers.get("content-length")
+        if raw_length:
+            try:
+                length = int(raw_length)
+            except ValueError:
+                return JSONResponse(status_code=400, content={"detail": "Content-Length tidak valid."})
+            is_upload = request.url.path in ("/datasets", "/rag/journals")
+            limit = settings.max_upload_mb * 1024 * 1024 if is_upload else settings.max_json_body_bytes
+            if is_upload:
+                limit += 2 * 1024 * 1024
+            if length > limit:
+                limit_mb = max(1, limit // (1024 * 1024))
+                return JSONResponse(status_code=413, content={"detail": f"Ukuran request melebihi batas {limit_mb} MB."})
+    if request.url.path == "/health":
+        return await call_next(request)
+    token = _settings().internal_api_token
+    if token:
+        supplied = request.headers.get("x-internal-token", "")
+        if not supplied or not secrets.compare_digest(supplied, token):
+            return JSONResponse(status_code=401, content={"detail": "Akses internal API tidak sah."})
+    return await call_next(request)
+
+
+def _max_upload_bytes() -> int:
+    return _settings().max_upload_mb * 1024 * 1024
+
+
+def _validate_upload_magic(path: Path, ext: str) -> None:
+    """Validasi awal format berdasarkan byte pembuka, bukan hanya ekstensi."""
+    try:
+        head = path.read_bytes()[:8192]
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"File tidak bisa dibaca: {exc}") from exc
+    if ext in (".csv", ".tsv", ".txt", ".md"):
+        if b"\x00" in head:
+            raise HTTPException(status_code=400, detail=f"File {ext} berisi byte biner yang tidak valid.")
+    elif ext == ".pdf":
+        if not head.startswith(b"%PDF-"):
+            raise HTTPException(status_code=400, detail="File PDF tidak valid (magic number tidak cocok).")
+    elif ext in (".xlsx", ".xlsm", ".docx"):
+        if not head.startswith(b"PK\x03\x04"):
+            raise HTTPException(status_code=400, detail=f"File {ext} bukan container ZIP/Office yang valid.")
+
+
+async def _save_upload_stream(file: UploadFile, directory: Path, max_bytes: Optional[int] = None) -> tuple[Path, str, int]:
+    """Simpan upload secara streaming dan kembalikan (path sementara, sha256, ukuran)."""
+    limit = max_bytes if max_bytes is not None else _max_upload_bytes()
+    directory.mkdir(parents=True, exist_ok=True)
+    temp_path = directory / f".upload-{uuid.uuid4().hex}.part"
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with temp_path.open("wb") as out:
+            while True:
+                chunk = await file.read(UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > limit:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Ukuran file melebihi batas {_settings().max_upload_mb} MB.",
+                    )
+                digest.update(chunk)
+                out.write(chunk)
+        if size == 0:
+            raise HTTPException(status_code=400, detail="File kosong.")
+        return temp_path, digest.hexdigest(), size
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        raise
 
 
 class ChatRequest(BaseModel):
@@ -213,27 +295,26 @@ async def upload_dataset(file: UploadFile = File(...)) -> Dict[str, Any]:
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_DATA_EXT:
         raise HTTPException(status_code=400, detail=f"Format file tidak didukung: {ext}")
-    raw = await file.read()
-    if not raw:
-        raise HTTPException(status_code=400, detail="File kosong.")
-    if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Ukuran file melebihi batas 150 MB.")
-    ds_id = hashlib.sha256(raw).hexdigest()[:16]
-    myth_store.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    temp_path, sha256, _size = await _save_upload_stream(file, myth_store.DATA_DIR)
+    ds_id = sha256[:16]
     out_path = myth_store.DATA_DIR / f"{ds_id}_{_safe_name(filename)}{ext}"
-    out_path.write_bytes(raw)
     try:
+        temp_path.replace(out_path)
+        _validate_upload_magic(out_path, ext)
         df = data_utils.read_dataframe(out_path)
         profile = data_utils.profile_dataframe(df)
         summary = data_utils.summarize_dataframe(df)
     except Exception as exc:
         out_path.unlink(missing_ok=True)
+        if isinstance(exc, HTTPException):
+            raise
         raise HTTPException(status_code=400, detail=f"Gagal membaca data: {exc}") from exc
     ok = myth_store.save_dataset(
-        id=ds_id, name=filename, path=str(out_path), sha256=hashlib.sha256(raw).hexdigest(),
+        id=ds_id, name=filename, path=str(out_path), sha256=sha256,
         rows=int(len(df)), cols=int(len(df.columns)), profile=profile,
     )
     if not ok:
+        out_path.unlink(missing_ok=True)
         raise HTTPException(status_code=503, detail="MySQL tidak tersedia untuk menyimpan metadata dataset.")
     return {
         "id": ds_id, "name": filename, "rows": int(len(df)), "cols": int(len(df.columns)),
@@ -424,22 +505,20 @@ async def upload_journal(
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_JOURNAL_EXT:
         raise HTTPException(status_code=400, detail=f"Format jurnal tidak didukung: {ext}")
-    raw = await file.read()
-    if not raw:
-        raise HTTPException(status_code=400, detail="File kosong.")
-    if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Ukuran file melebihi batas 150 MB.")
     settings = _settings()
     uploads = Path(settings.journals_dir) / "uploads"
-    uploads.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha1(raw).hexdigest()[:10]
+    temp_path, sha256, _size = await _save_upload_stream(file, uploads)
+    digest = sha256[:10]
     saved = uploads / f"{digest}_{_safe_name(filename)}{ext}"
-    saved.write_bytes(raw)
     try:
+        temp_path.replace(saved)
+        _validate_upload_magic(saved, ext)
         store = JournalStore()
         record = store.index_file(saved, title=title, authors=authors, year=year)
     except Exception as exc:
         saved.unlink(missing_ok=True)
+        if isinstance(exc, HTTPException):
+            raise
         raise HTTPException(status_code=400, detail=f"Gagal mengindex jurnal: {exc}") from exc
     myth_store.save_rag_document(record)
     return record

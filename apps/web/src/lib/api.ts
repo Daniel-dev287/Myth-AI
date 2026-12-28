@@ -79,6 +79,7 @@ export type HealthInfo = {
 export type AppSettings = { default_provider: string; default_model: string; chart_theme: string };
 
 export const API_PREFIX = "/api";
+export const UNAUTHORIZED_EVENT = "myth:unauthorized";
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const isForm = typeof FormData !== "undefined" && init?.body instanceof FormData;
@@ -92,6 +93,9 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     res = await fetch(`${API_PREFIX}${path}`, { ...init, headers });
   } catch {
     throw new Error("Tidak dapat terhubung ke engine Myth AI. Pastikan API berjalan di port 8000.");
+  }
+  if (res.status === 401 && !path.startsWith("/auth/")) {
+    window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
   }
   if (!res.ok) {
     let detail = `Permintaan gagal (${res.status})`;

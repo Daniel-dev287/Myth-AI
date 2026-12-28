@@ -44,6 +44,15 @@ class TestDeploymentConfig(unittest.TestCase):
         self.assertRegex(gi, r"(?m)^\.env$")
         self.assertTrue((ROOT / ".env.example").exists())
 
+    def test_auth_env_documented_and_required_in_compose(self):
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        for key in ("APP_PASSWORD", "SESSION_SECRET", "INTERNAL_API_TOKEN", "SESSION_DAYS", "MAX_UPLOAD_MB", "RATE_LIMIT_GLOBAL_PER_MIN"):
+            self.assertIn(key, example)
+        compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn("SESSION_SECRET: ${SESSION_SECRET:?", compose)
+        self.assertIn("INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?", compose)
+        self.assertIn("APP_PASSWORD: ${APP_PASSWORD:?", compose)
+
     def test_requirements_has_xlrd_and_pinned(self):
         req = (API / "requirements.txt").read_text(encoding="utf-8").splitlines()
         names = [r.strip() for r in req if r.strip() and not r.startswith("#")]

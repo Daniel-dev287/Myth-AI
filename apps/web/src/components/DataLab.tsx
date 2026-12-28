@@ -491,7 +491,7 @@ export default function DataLab() {
 
       {datasets.length === 0 && (
         <EmptyState icon={<Database className="h-8 w-8" aria-hidden />} title="Belum ada dataset di Data Lab">
-          Unggah file CSV, TSV, TXT, atau Excel (.xlsx/.xlsm) hingga 150 MB. Setelah terunggah, kamu bisa melihat profil,
+          Unggah file CSV, TSV, TXT, atau Excel (.xlsx/.xlsm) hingga 100 MB. Setelah terunggah, kamu bisa melihat profil,
           membuat grafik otomatis, menjalankan Auto-ML, Olah Data, sandbox Python, dan laporan DOCX/PDF.
         </EmptyState>
       )}

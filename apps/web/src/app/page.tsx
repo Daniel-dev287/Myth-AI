@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Activity, BarChart3, BookOpen, FileText, MessageSquare, Settings, Sparkles } from "lucide-react";
+import { Activity, BarChart3, BookOpen, FileText, LogOut, MessageSquare, Settings, Sparkles } from "lucide-react";
 import ChatPanel from "@/components/ChatPanel";
 import DataLab from "@/components/DataLab";
 import JournalsPanel from "@/components/JournalsPanel";
+import LoginScreen from "@/components/LoginScreen";
 import ReportsPanel from "@/components/ReportsPanel";
 import SettingsPanel from "@/components/SettingsPanel";
+import { UNAUTHORIZED_EVENT } from "@/lib/api";
 
 const TABS = [
   { id: "chat", label: "Myth Chat", short: "Chat", section: "Ruang Kerja", Icon: MessageSquare },
@@ -29,8 +31,30 @@ const SUBTITLES: Record<TabId, string> = {
 
 export default function Home() {
   const [tab, setTab] = useState<TabId>("chat");
+  const [authStatus, setAuthStatus] = useState<"checking" | "anonymous" | "authenticated">("checking");
   const [engine, setEngine] = useState<"loading" | "online" | "offline">("loading");
   const [dbOnline, setDbOnline] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const checkSession = async () => {
+      try {
+        const res = await fetch("/api/auth/me", { cache: "no-store" });
+        if (cancelled) return;
+        const data = (await res.json()) as { authenticated?: boolean };
+        setAuthStatus(res.ok && data.authenticated ? "authenticated" : "anonymous");
+      } catch {
+        if (!cancelled) setAuthStatus("anonymous");
+      }
+    };
+    const onUnauthorized = () => setAuthStatus("anonymous");
+    void checkSession();
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    };
+  }, []);
 
   useEffect(() => {
     const fromUrl = new URLSearchParams(window.location.search).get("tab") as TabId | null;
@@ -47,6 +71,11 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    if (authStatus !== "authenticated") {
+      setEngine("loading");
+      setDbOnline(false);
+      return;
+    }
     let cancelled = false;
     fetch("/api/health", { cache: "no-store" })
       .then(async (res) => {
@@ -62,7 +91,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [authStatus]);
 
   const changeTab = (next: TabId) => {
     setTab(next);
@@ -74,6 +103,17 @@ export default function Home() {
     } catch {
       // abaikan
     }
+  };
+
+  const logout = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST", cache: "no-store" });
+    } catch {
+      // Tetap kembalikan UI ke layar login meski respons logout gagal.
+    }
+    setAuthStatus("anonymous");
+    setEngine("loading");
+    setDbOnline(false);
   };
 
   const active = TABS.find((t) => t.id === tab) || TABS[0];
@@ -97,6 +137,17 @@ export default function Home() {
       )}
     </span>
   );
+
+  if (authStatus !== "authenticated") {
+    if (authStatus === "checking") {
+      return (
+        <div className="flex min-h-screen items-center justify-center text-slate-100">
+          <div className="panel px-6 py-5 text-sm text-slate-400">Memeriksa sesi Myth AI...</div>
+        </div>
+      );
+    }
+    return <LoginScreen onAuthenticated={() => setAuthStatus("authenticated")} />;
+  }
 
   return (
     <div className="min-h-screen text-slate-100">
@@ -202,8 +253,21 @@ export default function Home() {
                 <h2 className="mt-0.5 truncate text-[21px] font-semibold tracking-tight text-white">{active.label}</h2>
                 <p className="mt-0.5 truncate text-[13px] text-slate-400">{SUBTITLES[tab]}</p>
               </div>
-              <div className="hidden shrink-0 lg:block">{statusPill}</div>
-              <div className="lg:hidden">{statusPill}</div>
+              <div className="flex shrink-0 items-center gap-2">
+                {statusPill}
+                {authStatus === "authenticated" && (
+                  <button
+                    type="button"
+                    onClick={() => void logout()}
+                    className="btn-secondary px-2.5 py-2 text-xs sm:px-3"
+                    title="Keluar dari Myth AI"
+                    aria-label="Keluar dari Myth AI"
+                  >
+                    <LogOut className="h-4 w-4" aria-hidden />
+                    <span className="hidden sm:inline">Keluar</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <p className="mt-2.5 text-xs leading-relaxed text-slate-400 lg:hidden">{SUBTITLES[tab]}</p>

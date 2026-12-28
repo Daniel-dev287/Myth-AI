@@ -33,7 +33,8 @@ myth-ai/
 - **Fase 3 (selesai)**: UI React lengkap (Myth Chat, Data Lab, Second Brain/Jurnal, Laporan, Pengaturan) dengan proxy BFF `/api/*` → FastAPI, dark mode, dan layout responsif mobile.
 - **Penyempurnaan (selesai)**: rename percakapan, pratinjau Markdown laporan, deep link tab/subtab Data Lab, kontrak OpenAPI, skrip backup/restore, smoke test UI, OpenRouter disembunyikan dari UI.
 - **Docker full stack (selesai & terverifikasi)**: `mysql`, `ollama` (GPU), `ollama-setup`, `api`, `web` berjalan end-to-end; chat, sandbox Python, laporan PDF/DOCX, upload dataset, backup, dan smoke test UI lulus di Docker.
-- **Fase berikutnya**: migrasi data lama (opsional, ditunda), autentikasi/tunnel untuk akses di luar LAN.
+- **Tahap 1 reliability & security (selesai)**: login password admin + session cookie, token internal web→API, rate limit per IP, upload streaming dengan batas ukuran, validasi magic number, dan timeout tool berbasis proses yang benar-benar menghentikan worker.
+- **Fase berikutnya**: Tahap 2 metodologi analisis data (validation/test split, cross-validation, temporal split, diagnostics), lalu Research Intelligence dan refactor arsitektur.
 
 ## UI (Fase 3)
 
@@ -58,6 +59,19 @@ sudo ufw status | grep 3000
 
 Port API (8000), MySQL (3307), dan Ollama (11435) tetap hanya listen di `127.0.0.1`, jadi tidak ikut terekspos ke LAN. Jika HP dan laptop tidak berada di subnet yang sama, ganti `192.168.1.0/24` dengan IP HP (misal `192.168.1.25`), dan pastikan router tidak mengaktifkan AP/client isolation.
 
+### Autentikasi & keamanan LAN
+
+Myth AI memakai satu akun admin:
+
+- Browser masuk melalui `POST /api/auth/login` pada Next.js BFF, lalu mendapat cookie `myth_session` (`httpOnly`, `sameSite=lax`, masa berlaku default 7 hari).
+- Semua `/api/...` kecuali `/api/health` dan route auth membutuhkan sesi valid. Request mutasi juga memeriksa `Origin`/`Referer` yang sama.
+- Next.js BFF mengirim header `X-Internal-Token` ke FastAPI. API menolak pemanggil lain yang tidak membawa token yang sama; `/health` tetap bebas untuk healthcheck Docker.
+- Rate limit default per IP: login 5/5 menit, chat 10/menit, upload 10/menit, operasi analisis/laporan 10/menit, dan global API 240/menit.
+- Upload dataset/jurnal dibaca streaming dengan batas default 100 MB (`MAX_UPLOAD_MB`), plus validasi ekstensi dan magic number.
+- Tool dieksekusi di worker proses terpisah. Bila melewati `TOOL_TIMEOUT_SECONDS`, worker (`SIGTERM` lalu `SIGKILL`) dihentikan bersama anak prosesnya, bukan hanya melaporkan timeout.
+
+Catatan: pada LAN saat ini koneksi masih `http://`, sehingga cookie tidak memakai flag `Secure`. Ini wajar untuk HTTP lokal, tetapi jika kelak dipakai di balik HTTPS/tunnel publik, set `SESSION_COOKIE_SECURE=true` dan pertimbangkan autentikasi tambahan.
+
 ## Konfigurasi
 
 Salin `.env.example` menjadi `.env` di root (untuk Docker Compose) dan `apps/api/.env` (untuk pengembangan lokal). Nilai penting:
@@ -69,6 +83,12 @@ Salin `.env.example` menjadi `.env` di root (untuk Docker Compose) dan `apps/api
 - `DEFAULT_PROVIDER`, `DEFAULT_MODEL` — kosong = user memilih model setara di UI/request.
 - `DATALAB_AI_MODEL` — model 9Router untuk fitur Data Lab yang memakai AI (opsional, default `oc/deepseek-v4.1-flash-free`).
 - `API_INTERNAL_URL` — alamat FastAPI yang dipakai proxy BFF Next.js (default `http://127.0.0.1:8000`, juga dipakai container web saat host network).
+- `APP_PASSWORD` — password login admin Myth AI.
+- `SESSION_SECRET` — minimal 32 karakter; dipakai menandatangani cookie sesi HMAC-SHA256.
+- `INTERNAL_API_TOKEN` — token antara BFF Next.js dan FastAPI; sama di `web` dan `api`.
+- `SESSION_DAYS`, `SESSION_COOKIE_SECURE` — masa berlaku sesi dan flag cookie `Secure` (aktifkan saat HTTPS).
+- `MAX_UPLOAD_MB` — batas upload dataset/jurnal (default `100`).
+- `RATE_LIMIT_*` — batas permintaan login/chat/upload/aksi/global per menit; `RATE_LIMIT_ENABLED=false` hanya untuk debugging.
 - `JOURNALS_DIR`, `WORKPLACE_DIR` — penyimpanan dokumen dan workplace.
 
 ## Menjalankan (pengembangan lokal)
@@ -81,6 +101,8 @@ cd ../web
 npm run dev -- --hostname 0.0.0.0 --port 3000
 ```
 
+Untuk pengembangan lokal, buat `apps/web/.env.local` berisi `APP_PASSWORD`, `SESSION_SECRET`, `INTERNAL_API_TOKEN`, dan `API_INTERNAL_URL=http://127.0.0.1:8000`; pastikan `apps/api/.env` memiliki `INTERNAL_API_TOKEN` yang sama. File `.env.local` sudah di-ignore git.
+
 Akses dari perangkat lain di WiFi yang sama: `http://<IP-laptop>:3000`. Browser hanya memanggil `/api/...` (same-origin) yang diteruskan server Next.js ke FastAPI `127.0.0.1:8000`; API tidak diekspos langsung.
 
 ## Deployment Docker (full stack)
@@ -89,7 +111,7 @@ Akses dari perangkat lain di WiFi yang sama: `http://<IP-laptop>:3000`. Browser 
 docker compose up -d --build
 ```
 
-Service: `mysql` (127.0.0.1:3307), `ollama` (127.0.0.1:11435, GPU), `api` (127.0.0.1:8000), `web` (0.0.0.0:3000). Semua service memakai `restart: unless-stopped` sehingga hidup lagi setelah reboot selama Docker daemon aktif.
+Service: `mysql` (127.0.0.1:3307), `ollama` (127.0.0.1:11435, GPU), `api` (127.0.0.1:8000), `web` (0.0.0.0:3000). Semua service memakai `restart: unless-stopped` sehingga hidup lagi setelah reboot selama Docker daemon aktif. Compose mewajibkan `APP_PASSWORD`, `SESSION_SECRET`, dan `INTERNAL_API_TOKEN` di `.env` root; nilai ini diteruskan ke `web`, dan token internal juga ke `api`.
 
 - **Ollama**: service `ollama-setup` otomatis menjalankan `ollama pull qwen3.5:4b` dan `nomic-embed-text` ke volume `myth_ollama_data`; API memakai `http://ollama:11434`. GPU NVIDIA diteruskan lewat reservasi device Compose.
 - **Model & data**: database di volume `myth_mysql_data`; file runtime di bind mount `apps/api/{journals,data,artifacts,reports,workspace}`. API berjalan sebagai UID/GID host (`MYTH_UID`/`MYTH_GID`, default `1000:1000`) supaya folder bind mount bisa ditulis; sesuaikan di `.env` bila UID user berbeda.
@@ -141,7 +163,7 @@ cd apps/api
 .venv/bin/python -m pytest -q
 ```
 
-Tes mencakup tool deterministik + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), provider layer, RAG jurnal + sitasi, endpoint API Fase 1–2 (termasuk rename percakapan), verifikasi angka, dan model card.
+Tes mencakup tool deterministik + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), provider layer, RAG jurnal + sitasi, endpoint API Fase 1–2 (termasuk rename percakapan), verifikasi angka, model card, token internal API, batas ukuran body/upload, dan timeout tool berbasis proses.
 
 Cek frontend & smoke test UI (butuh web + API berjalan dan Chrome/Chromium):
 
@@ -150,5 +172,5 @@ cd apps/web
 npx tsc --noEmit && npx eslint src && npm run build
 
 cd ../..
-scripts/smoke_ui.sh   # BASE_URL=http://127.0.0.1:3000 CHROME=/opt/google/chrome/chrome
+scripts/smoke_ui.sh   # login, semua tab, dan logout; BASE_URL/CHROME bisa dioverride
 ```

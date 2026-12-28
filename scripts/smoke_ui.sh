@@ -28,22 +28,11 @@ css="$(curl -fsS --max-time 15 "${BASE_URL}${css_path}")"
 printf '%s' "$css" | grep -q '\.panel{' || { echo "CSS tidak memuat komponen .panel." >&2; exit 1; }
 echo "   CSS ${#css} byte OK ($css_path)"
 
-echo "3. Render tiap tab dengan headless Chrome..."
-check_tab() {
-  local tab="$1" marker="$2" dom
-  dom="$("$CHROME" --headless=new --no-sandbox --disable-gpu --virtual-time-budget=8000 \
-    --dump-dom "${BASE_URL}/?tab=${tab}" 2>/dev/null || true)"
-  if ! printf '%s' "$dom" | grep -q "$marker"; then
-    echo "   GAGAL: tab '$tab' tidak memuat penanda '$marker'." >&2
-    exit 1
-  fi
-  echo "   tab '$tab' OK"
-}
-
-check_tab chat "Percakapan Baru"
-check_tab datalab "Dataset aktif"
-check_tab journals "Unggah jurnal"
-check_tab reports "Filter dataset"
-check_tab settings "Status engine"
+echo "3. Render login dan tiap tab terautentikasi dengan headless Chrome..."
+if ! command -v node >/dev/null 2>&1; then
+  echo "   GAGAL: Node.js dibutuhkan untuk smoke test terautentikasi." >&2
+  exit 1
+fi
+CHROME="$CHROME" BASE_URL="$BASE_URL" node "$(dirname "$0")/smoke_ui_auth.mjs"
 
 echo "Smoke test UI lulus."

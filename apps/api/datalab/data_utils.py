@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import os
 import re
 import shutil
 from pathlib import Path
@@ -15,7 +16,17 @@ from . import config
 from . import storage
 
 ALLOWED_EXT = {".csv", ".tsv", ".txt", ".xlsx", ".xlsm"}
-MAX_UPLOAD_MB = 150
+
+
+def _max_upload_mb() -> int:
+    raw = os.environ.get("MAX_UPLOAD_MB", "100").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 100
+    return value if value > 0 else 100
+
+
 DATE_HINTS = ("tanggal", "date", "time", "waktu", "tgl", "timestamp", "bulan", "tahun", "datetime")
 
 
@@ -128,8 +139,8 @@ def ingest_bytes(filename: str, data: bytes, *, name: str | None = None,
         raise ValueError("Format tidak didukung. Gunakan CSV, TSV, TXT, XLSX, atau XLSM.")
     if not data:
         raise ValueError("File kosong.")
-    if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
-        raise ValueError(f"Ukuran file melebihi batas {MAX_UPLOAD_MB} MB.")
+    if len(data) > _max_upload_mb() * 1024 * 1024:
+        raise ValueError(f"Ukuran file melebihi batas {_max_upload_mb()} MB.")
     storage.init_db()
     sha = hashlib.sha256(data).hexdigest()
     ds_id = sha[:16]
