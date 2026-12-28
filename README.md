@@ -49,6 +49,15 @@ Buka `http://<IP-laptop>:3000`. Semua panggilan browser memakai `/api/...` yang 
 
 HP hanya berperan sebagai browser; seluruh AI (Ollama/9Router), API, MySQL, dan ChromaDB berjalan di laptop. **Jika laptop mati atau offline, Myth AI tidak dapat diakses dari HP.** Untuk akses 24 jam tanpa laptop menyala, aplikasi perlu dipindah ke server yang selalu menyala (VPS/mini PC) dan model memakai API cloud atau mesin GPU sendiri.
 
+Jika laptop memakai UFW (default policy DROP), buka hanya port web untuk subnet WiFi lokal:
+
+```bash
+sudo ufw allow from 192.168.1.0/24 to any port 3000 proto tcp comment 'Myth AI LAN'
+sudo ufw status | grep 3000
+```
+
+Port API (8000), MySQL (3307), dan Ollama (11435) tetap hanya listen di `127.0.0.1`, jadi tidak ikut terekspos ke LAN. Jika HP dan laptop tidak berada di subnet yang sama, ganti `192.168.1.0/24` dengan IP HP (misal `192.168.1.25`), dan pastikan router tidak mengaktifkan AP/client isolation.
+
 ## Konfigurasi
 
 Salin `.env.example` menjadi `.env` di root (untuk Docker Compose) dan `apps/api/.env` (untuk pengembangan lokal). Nilai penting:
