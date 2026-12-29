@@ -736,6 +736,72 @@
         }
       }
     },
+    "/datasets/{dataset_id}/automl/recommendation": {
+      "get": {
+        "summary": "Dataset Automl Recommendation",
+        "operationId": "dataset_automl_recommendation_datasets__dataset_id__automl_recommendation_get",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Target"
+            }
+          },
+          {
+            "name": "time_column",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Time Column"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dataset Automl Recommendation Datasets  Dataset Id  Automl Recommendation Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/datasets/{dataset_id}/automl": {
       "post": {
         "summary": "Dataset Automl",
@@ -1284,6 +1350,71 @@
             "type": "boolean",
             "title": "Clean",
             "default": true
+          },
+          "validation_strategy": {
+            "type": "string",
+            "title": "Validation Strategy",
+            "default": "cv"
+          },
+          "cv_folds": {
+            "type": "integer",
+            "title": "Cv Folds",
+            "default": 5
+          },
+          "cv_repeats": {
+            "type": "integer",
+            "title": "Cv Repeats",
+            "default": 1
+          },
+          "val_size": {
+            "type": "number",
+            "title": "Val Size",
+            "default": 0.2
+          },
+          "time_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Column"
+          },
+          "forecast_horizon": {
+            "type": "integer",
+            "title": "Forecast Horizon",
+            "default": 1
+          },
+          "class_order": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class Order"
+          },
+          "confidence_level": {
+            "type": "number",
+            "title": "Confidence Level",
+            "default": 0.95
+          },
+          "bootstrap_iterations": {
+            "type": "integer",
+            "title": "Bootstrap Iterations",
+            "default": 300
+          },
+          "purge_gap": {
+            "type": "integer",
+            "title": "Purge Gap",
+            "default": 0
           }
         },
         "type": "object",

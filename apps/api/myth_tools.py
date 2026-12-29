@@ -62,7 +62,17 @@ def dataset_profile(dataset_id: str) -> ToolResult:
         return ToolResult.failure("internal_error", f"Gagal profil dataset: {exc}")
 
 
-def automl_train(dataset_id: str, target: str, task: str = "auto", use_ai: bool = False) -> ToolResult:
+def automl_train(
+    dataset_id: str,
+    target: str,
+    task: str = "auto",
+    use_ai: bool = False,
+    validation_strategy: str = "cv",
+    cv_folds: int = 5,
+    cv_repeats: int = 1,
+    time_column: Optional[str] = None,
+    forecast_horizon: int = 1,
+) -> ToolResult:
     try:
         from datalab import automl, data_utils
         import myth_store
@@ -74,6 +84,9 @@ def automl_train(dataset_id: str, target: str, task: str = "auto", use_ai: bool 
         result = automl.run_automl(
             df, target, task=task or "auto", dataset_id=rec["id"],
             use_ai=bool(use_ai), summary=summary,
+            validation_strategy=validation_strategy or "cv",
+            cv_folds=int(cv_folds), cv_repeats=int(cv_repeats),
+            time_column=time_column, forecast_horizon=int(forecast_horizon),
         )
         myth_store.save_ml_run(dataset_id=rec["id"], target=target, task=result.get("task", task), results=result)
         return ToolResult.success(result, metadata={"dataset_id": rec["id"], "target": target})

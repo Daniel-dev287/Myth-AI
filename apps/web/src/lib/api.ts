@@ -35,15 +35,86 @@ export type ChatMessage = {
 export type Conversation = { id: number; title: string | null; message_count?: number; created_at?: string; updated_at?: string };
 export type ChartItem = { title: string; caption: string; path: string };
 export type MLModelMetrics = Record<string, number | string | null>;
+export type MLMetricInterval = { point?: number | null; lower?: number | null; upper?: number | null; std?: number | null };
+export type MLCVSummary = {
+  mean?: Record<string, number | null>; std?: Record<string, number | null>;
+  primary_metric?: string; primary_mean?: number | null; primary_std?: number | null;
+  folds?: { repeat: number; fold: number; metrics: MLModelMetrics }[];
+};
+export type MLTestSummary = {
+  metrics: MLModelMetrics; confidence_interval?: Record<string, MLMetricInterval>; n_test?: number;
+};
+export type MLModelResult = MLModelMetrics & {
+  cv_mean?: Record<string, number | null>; cv_std?: Record<string, number | null>;
+  cv?: MLCVSummary; test?: MLTestSummary;
+};
+export type MLTaskAlternative = { value: string; label: string; reason: string };
+export type MLRecommendation = {
+  recommended: string; recommended_label?: string; reason: string; description?: string;
+  alternatives?: MLTaskAlternative[]; time_columns?: string[]; ambiguous?: boolean;
+  available_algorithms?: Record<string, string[]>;
+};
+export type MLValidationInfo = {
+  strategy?: string; validation_strategy?: string; cv_folds_requested?: number; cv_folds_used?: number;
+  cv_repeats?: number; random_state?: number; test_size?: number; n_dev?: number; n_test?: number;
+  avg_train_fold?: number; avg_val_fold?: number; primary_metric?: string; higher_is_better?: boolean;
+  time_ordered?: boolean; purge_gap?: number; purged_rows?: number; test_locked?: boolean;
+  selection?: string; protocol?: string;
+};
+export type MLUncertainty = {
+  confidence_level?: number;
+  bootstrap?: { iterations?: number; confidence_level?: number; metrics?: Record<string, MLMetricInterval> };
+  cv_std?: Record<string, number | null>;
+  prediction_interval?: { confidence_level?: number; residual_lower?: number | null; residual_upper?: number | null; note?: string } | null;
+  note?: string;
+};
+export type MLDataDiagnostics = {
+  n_rows?: number; n_cols?: number; missing_pct?: number | null; duplicate_rows?: number;
+  target?: Record<string, unknown>;
+  outliers?: { feature: string; count: number; pct?: number | null }[];
+  multicollinearity?: {
+    vif?: { feature: string; vif: number | null }[];
+    condition_number?: number | null; note?: string;
+  };
+  warnings?: string[];
+};
+export type MLModelDiagnostics = {
+  warnings?: string[];
+  assumptions?: Record<string, unknown>;
+  per_class?: { class: string; precision?: number | null; recall?: number | null; f1?: number | null; support?: number }[];
+  adjacent_accuracy?: number | null;
+  residuals?: Record<string, number | null>;
+  prediction_interval?: Record<string, unknown>;
+  residual_autocorrelation?: { values?: number[]; ljung_box_p?: number | null; status?: string } | null;
+  probabilities?: Record<string, number | null> | null;
+};
+export type MLDiagnostics = { data?: MLDataDiagnostics; model?: MLModelDiagnostics };
 export type MLResult = {
-  target: string; task: string; n_rows: number; n_train: number; n_test: number; n_features: number;
-  classes: string[]; models: Record<string, MLModelMetrics>; best_model: string; best_metrics: MLModelMetrics;
+  schema_version?: number;
+  target: string; task: string; task_label?: string; problem_type?: string; task_requested?: string;
+  task_recommendation?: MLRecommendation;
+  n_rows: number; n_train: number; n_val?: number; n_test: number; n_features: number;
+  classes: string[]; models: Record<string, MLModelResult>; best_model: string; best_metrics: MLModelMetrics;
+  best_cv_metrics?: {
+    metric?: string; mean?: number | null; std?: number | null;
+    metrics_mean?: Record<string, number | null>; metrics_std?: Record<string, number | null>;
+  };
+  cv?: {
+    strategy?: string; folds?: number; repeats?: number; primary_metric?: string; higher_is_better?: boolean;
+    metric_mean?: Record<string, number | null>; metric_std?: Record<string, number | null>; note?: string;
+  };
+  validation?: MLValidationInfo;
+  uncertainty?: MLUncertainty;
+  diagnostics?: MLDiagnostics;
+  forecasting?: Record<string, unknown> | null;
   feature_importance: { feature: string; importance: number }[]; charts: ChartItem[]; notes: string[];
-  test_size: number; cleaning: Record<string, number>; algorithm_choice?: Record<string, unknown>;
+  test_size: number; random_state?: number; cleaning: Record<string, number>; algorithm_choice?: Record<string, unknown>;
   model_card?: {
     target: string; task: string; best_model: string; metrics: Record<string, number>;
-    ranking: { model: string; score: number | null }[]; top_features: { feature: string; importance: number }[];
-    cleaning: Record<string, number>; reproducibility: { random_state: number; test_size: number };
+    ranking: { model: string; score: number | null; cv_std?: number | null; test_score?: number | null }[];
+    top_features: { feature: string; importance: number }[];
+    cleaning: Record<string, number>;
+    reproducibility: { random_state: number; test_size: number; [key: string]: unknown };
     narrative: string; limitations: string[];
   };
   run_id_db?: number;

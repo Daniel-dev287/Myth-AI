@@ -34,14 +34,23 @@ myth-ai/
 - **Penyempurnaan (selesai)**: rename percakapan, pratinjau Markdown laporan, deep link tab/subtab Data Lab, kontrak OpenAPI, skrip backup/restore, smoke test UI, OpenRouter disembunyikan dari UI.
 - **Docker full stack (selesai & terverifikasi)**: `mysql`, `api`, `web` berjalan end-to-end dengan 9Router di host; chat, sandbox Python, laporan PDF/DOCX, upload dataset, backup, dan smoke test UI lulus di Docker. Service Ollama dihapus untuk menghemat RAM/VRAM/disk.
 - **Tahap 1 reliability & security (selesai)**: login password admin + session cookie, token internal web→API, rate limit per IP, upload streaming dengan batas ukuran, validasi magic number, dan timeout tool berbasis proses yang benar-benar menghentikan worker.
-- **Fase berikutnya**: Tahap 2 metodologi analisis data (validation/test split, cross-validation, temporal split, diagnostics), lalu Research Intelligence dan refactor arsitektur.
+- **Tahap 2 scientific data analysis (selesai)**: test set terkunci sejak awal, repeated K-Fold/stratified CV dan temporal rolling-origin, lima jenis masalah eksplisit (klasifikasi, regresi, klasifikasi ordinal, prediksi count, peramalan time series), diagnostik statistik (distribusi, outlier, VIF/multikolinearitas, residual, asumsi model), confidence interval bootstrap, prediction interval, serta model card/laporan yang menyertakan protokol validasi dan ketidakpastian.
+- **Fase berikutnya**: Research Intelligence dan refactor arsitektur.
 
 ## UI (Fase 3)
 
 Buka `http://<IP-laptop>:3000`. Semua panggilan browser memakai `/api/...` yang diproksikan server Next.js ke FastAPI (`API_INTERNAL_URL`, default `http://127.0.0.1:8000`) sehingga API tidak perlu diekspos ke LAN.
 
 - **Myth Chat** — pilih model 9Router, dataset aktif opsional, riwayat percakapan tersimpan di MySQL (bisa diganti judul & dihapus), tampilan tool call, artefak, sitasi jurnal, dan badge verifikasi angka.
-- **Data Lab** — unggah/pilih dataset, profil & kualitas data, grafik otomatis, Auto-ML (metrik, perbandingan model, feature importance, model card), Olah Data (pembersihan, CSV bersih, tokenisasi/TF-IDF, insight), sandbox Python, dan pembuat laporan (draf otomatis, mode Tulis/Pratinjau Markdown, unduh PDF/DOCX/MD). Deep link: `?tab=datalab&sub=automl|refinery|grafik|sandbox|laporan|ringkasan`.
+- **Data Lab** — unggah/pilih dataset, profil & kualitas data, grafik otomatis, Auto-ML (rekomendasi jenis masalah + pilihan eksplisit, CV mean±std vs test final + CI, diagnostik statistik, perbandingan model, feature importance, model card), Olah Data (pembersihan, CSV bersih, tokenisasi/TF-IDF, insight), sandbox Python, dan pembuat laporan (draf otomatis, mode Tulis/Pratinjau Markdown, unduh PDF/DOCX/MD). Deep link: `?tab=datalab&sub=automl|refinery|grafik|sandbox|laporan|ringkasan`.
+
+### Metodologi Auto-ML (Tahap 2)
+
+- **Protokol default**: test set diisolasi sejak awal (acak/stratified atau periode terakhir untuk data temporal). Pemilihan model memakai repeated K-Fold CV (stratified untuk klasifikasi/ordinal) pada data non-test; test hanya dievaluasi sekali untuk model terpilih. Mode `holdout` train/validasi/test dan `temporal` rolling-origin tersedia.
+- **Jenis masalah**: `classification`, `regression`, `ordinal_classification`, `count_prediction`, `time_series_forecast`. Rekomendasi heuristik (`GET /datasets/{id}/automl/recommendation?target=...`) hanya saran; pengguna memilih eksplisit di UI/API.
+- **Forecasting**: fitur lag/rolling/kalender dibentuk dari masa lalu, tanpa shuffle; rolling-origin memakai purge gap mengikuti horizon.
+- **Diagnostik & ketidakpastian**: outlier IQR, VIF/condition number, distribusi target, uji normalitas/heteroskedastisitas/Durbin-Watson, autokorelasi residual (Ljung-Box), metrik per kelas/kalibrasi, bootstrap CI 95% untuk metrik utama, prediction interval dari kuantil residual, dan grafik residual/Q-Q.
+- **Kompatibilitas**: hasil run lama tetap dapat ditampilkan (skema v1 dibaca model card/UI); run baru menyimpan `schema_version: 2` di `results_json` tanpa migrasi tabel.
 - **Second Brain** — unggah jurnal PDF/DOCX/TXT/MD, pencarian semantik + kata kunci dengan sitasi halaman, hapus dokumen.
 - **Laporan** — daftar semua laporan, filter dataset, pratinjau markdown + grafik, verifikasi angka, unduh, hapus.
 - **Pengaturan** — status engine/MySQL/provider, default provider/model opsional, tema grafik, daftar model.
@@ -128,7 +137,8 @@ Hentikan stack: `docker compose down` (data tetap aman di volume/bind mount).
 - `GET /conversations`, `POST /conversations`, `GET /conversations/{id}/messages`, `PATCH /conversations/{id}`, `DELETE /conversations/{id}` — riwayat percakapan.
 - `POST /datasets`, `GET /datasets`, `GET /datasets/{id}`, `DELETE /datasets/{id}` — upload/profil dataset CSV/Excel.
 - `POST /datasets/{id}/charts` — grafik otomatis sesuai tema.
-- `POST /datasets/{id}/automl`, `GET /datasets/{id}/automl/latest` — Auto-ML + model card.
+- `GET /datasets/{id}/automl/recommendation?target=...` — rekomendasi jenis masalah + kolom waktu + algoritma tersedia.
+- `POST /datasets/{id}/automl`, `GET /datasets/{id}/automl/latest` — Auto-ML dengan parameter `task`, `validation_strategy`, `cv_folds`, `cv_repeats`, `time_column`, `forecast_horizon`, `class_order`, `confidence_level`, `bootstrap_iterations`, `purge_gap` + model card.
 - `POST /datasets/{id}/refinery`, `GET /datasets/{id}/refinery/latest` — Olah Data (pembersihan, CSV bersih, tokenisasi, feature importance, insight).
 - `POST /datasets/{id}/sandbox` — jalankan kode Python dalam bubblewrap tanpa jaringan.
 - `POST /datasets/{id}/reports` — buat laporan `{title, markdown}` → DOCX/PDF/MD + verifikasi klaim + lampiran grafik.
@@ -162,7 +172,7 @@ cd apps/api
 .venv/bin/python -m pytest -q
 ```
 
-Tes mencakup tool deterministik + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), provider layer, RAG jurnal + sitasi, endpoint API Fase 1–2 (termasuk rename percakapan), verifikasi angka, model card, token internal API, batas ukuran body/upload, dan timeout tool berbasis proses.
+Tes mencakup tool deterministik + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), validasi ilmiah Tahap 2 (test terkunci, stratified/repeated CV, temporal rolling-origin tanpa kebocoran, lima jenis masalah, diagnostik statistik, CI bootstrap, uji sintetis pemulihan hubungan), provider layer, RAG jurnal + sitasi, endpoint API Fase 1–2 (termasuk rename percakapan), verifikasi angka, model card, token internal API, batas ukuran body/upload, dan timeout tool berbasis proses.
 
 Cek frontend & smoke test UI (butuh web + API berjalan dan Chrome/Chromium):
 

@@ -29,6 +29,7 @@ from . import automl
 from . import charts
 from . import config
 from . import data_utils
+from . import problem_types
 
 MAX_IMPORTANCE_ROWS = 5000
 _TO_TOKEN_RE = re.compile(r"[a-zA-ZÀ-ÿ]{3,}")
@@ -415,7 +416,14 @@ def compute_feature_importance(enriched: pd.DataFrame, target: str, dataset_id: 
     for c in text_cols:
         X[c] = X[c].astype(object).where(X[c].notna(), "").astype(str)
 
-    task = automl.detect_task(y_raw)
+    recommendation = problem_types.recommend_problem_type(data, target)
+    recommended = recommendation["recommended"]
+    task = "classification" if recommended in ("classification", "ordinal_classification") else "regression"
+    if recommended != task:
+        notes.append(
+            f"Jenis target direkomendasikan: {problem_types.task_label(recommended)}; "
+            f"feature importance memakai pendekatan {task}."
+        )
     if task == "classification":
         y = y_raw.astype(str).reset_index(drop=True)
         X = X.reset_index(drop=True)

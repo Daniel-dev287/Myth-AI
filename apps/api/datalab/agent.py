@@ -478,7 +478,12 @@ def choose_algorithms(
     model: str | None = None,
     data_context: str = "",
 ) -> dict[str, Any]:
-    defaults = ["Logistic Regression", "Random Forest"] if task == "classification" else ["Ridge", "Random Forest"]
+    if task in ("classification", "ordinal_classification"):
+        defaults = ["Logistic Regression", "Random Forest"]
+    elif task == "count_prediction":
+        defaults = ["Poisson Gradient Boosting", "Random Forest"]
+    else:
+        defaults = ["Ridge", "Random Forest"]
     fallback = [a for a in defaults if a in available] or list(available[:2])
     result: dict[str, Any] = {
         "algorithms": fallback,
@@ -489,7 +494,13 @@ def choose_algorithms(
     if not available:
         return result
     model = model or config.AI_MODEL
-    task_label = "klasifikasi" if task == "classification" else "regresi"
+    task_label = {
+        "classification": "klasifikasi",
+        "ordinal_classification": "klasifikasi ordinal",
+        "regression": "regresi",
+        "count_prediction": "prediksi jumlah (count)",
+        "time_series_forecast": "peramalan time series",
+    }.get(task, task)
     prompt = (
         "Pilih 2-3 algoritma machine learning scikit-learn yang paling cocok untuk dataset ini.\n"
         f"Tugas: {task_label}. Kolom target: `{target}`.\n"

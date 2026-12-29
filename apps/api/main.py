@@ -22,6 +22,7 @@ from datalab import automl as dl_automl
 from datalab import charts as dl_charts
 from datalab import config as dl_config
 from datalab import data_utils
+from datalab import problem_types as dl_problem_types
 from datalab import refinery as dl_refinery
 from datalab import report as dl_report
 from datalab import sandbox as dl_sandbox
@@ -178,6 +179,16 @@ class AutoMLRequest(BaseModel):
     use_ai: bool = False
     model: Optional[str] = None
     clean: bool = True
+    validation_strategy: str = "cv"
+    cv_folds: int = 5
+    cv_repeats: int = 1
+    val_size: float = 0.2
+    time_column: Optional[str] = None
+    forecast_horizon: int = 1
+    class_order: Optional[List[str]] = None
+    confidence_level: float = 0.95
+    bootstrap_iterations: int = 300
+    purge_gap: int = 0
 
 
 class RefineryRequest(BaseModel):
@@ -644,6 +655,27 @@ def dataset_charts(dataset_id: str, req: Optional[ChartRequest] = None) -> Dict[
     return {"charts": items, "theme": theme}
 
 
+@app.get("/datasets/{dataset_id}/automl/recommendation")
+def dataset_automl_recommendation(
+    dataset_id: str,
+    target: str = Query(...),
+    time_column: Optional[str] = Query(None),
+) -> Dict[str, Any]:
+    _row, df = _load_dataset(dataset_id)
+    target = target.strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="Target wajib diisi.")
+    if target not in df.columns:
+        raise HTTPException(status_code=400, detail=f"Kolom target '{target}' tidak ditemukan.")
+    try:
+        rec = dl_problem_types.recommend_problem_type(df, target, (time_column or "").strip() or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    rec["available_algorithms"] = {
+        task: dl_automl.available_algorithms(task) for task in dl_problem_types.PROBLEM_TYPES
+    }
+    return rec
+
 @app.post("/datasets/{dataset_id}/automl")
 def dataset_automl(dataset_id: str, req: AutoMLRequest) -> Dict[str, Any]:
     row, df = _load_dataset(dataset_id)
@@ -651,12 +683,36 @@ def dataset_automl(dataset_id: str, req: AutoMLRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Target wajib diisi.")
     if not (0.05 <= req.test_size <= 0.5):
         raise HTTPException(status_code=400, detail="test_size harus antara 0.05 dan 0.5.")
+    if not (0.05 <= req.val_size <= 0.5):
+        raise HTTPException(status_code=400, detail="val_size harus antara 0.05 dan 0.5.")
+    if req.validation_strategy not in ("cv", "holdout", "temporal", "temporal_holdout"):
+        raise HTTPException(
+            status_code=400,
+            detail="validation_strategy harus 'cv', 'holdout', 'temporal', atau 'temporal_holdout'.",
+        )
+    if not (2 <= req.cv_folds <= 20):
+        raise HTTPException(status_code=400, detail="cv_folds harus antara 2 dan 20.")
+    if not (1 <= req.cv_repeats <= 10):
+        raise HTTPException(status_code=400, detail="cv_repeats harus antara 1 dan 10.")
+    if not (1 <= req.forecast_horizon <= 100):
+        raise HTTPException(status_code=400, detail="forecast_horizon harus antara 1 dan 100.")
+    if not (0.5 <= req.confidence_level < 1.0):
+        raise HTTPException(status_code=400, detail="confidence_level harus antara 0.5 dan <1.")
+    if not (0 <= req.bootstrap_iterations <= 2000):
+        raise HTTPException(status_code=400, detail="bootstrap_iterations harus antara 0 dan 2000.")
+    if req.purge_gap < 0:
+        raise HTTPException(status_code=400, detail="purge_gap tidak boleh negatif.")
     try:
         result = dl_automl.run_automl(
             df, req.target.strip(), task=req.task, test_size=req.test_size, random_state=req.random_state,
             dataset_id=row["id"], algorithms=req.algorithms, use_ai=req.use_ai,
             model=(req.model or dl_config.AI_MODEL) if req.use_ai else req.model,
             summary=data_utils.summarize_dataframe(df), clean=req.clean,
+            validation_strategy=req.validation_strategy, cv_folds=req.cv_folds,
+            cv_repeats=req.cv_repeats, val_size=req.val_size, time_column=req.time_column,
+            forecast_horizon=req.forecast_horizon, class_order=req.class_order,
+            confidence_level=req.confidence_level, bootstrap_iterations=req.bootstrap_iterations,
+            purge_gap=req.purge_gap,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

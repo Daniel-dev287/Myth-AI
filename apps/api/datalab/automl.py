@@ -1,3 +1,14 @@
+"""Auto-ML dengan protokol validasi ilmiah Tahap 2.
+
+Alur utama:
+1. Data dibersihkan dan target divalidasi sesuai jenis masalah.
+2. Test set diisolasi sejak awal (acak/stratified atau periode terakhir).
+3. Model dibandingkan memakai repeated K-Fold CV / stratified CV / temporal
+   rolling-origin pada data non-test. Pemilihan model hanya memakai CV.
+4. Model terpilih dilatih ulang pada seluruh data non-test lalu dievaluasi
+   sekali pada test set, disertai bootstrap CI dan diagnostik statistik.
+"""
+
 from __future__ import annotations
 
 import math
@@ -26,11 +37,7 @@ from sklearn.exceptions import ConvergenceWarning
 from sklearn.impute import SimpleImputer
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression, Ridge
-from sklearn.metrics import (
-    accuracy_score, confusion_matrix, f1_score, mean_absolute_error,
-    precision_score, r2_score, recall_score, root_mean_squared_error, roc_auc_score,
-)
-from sklearn.model_selection import train_test_split
+from sklearn.metrics import confusion_matrix
 from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
 from sklearn.neural_network import MLPClassifier, MLPRegressor
 from sklearn.pipeline import Pipeline
@@ -40,7 +47,13 @@ from sklearn.svm import SVC, SVR
 from . import agent
 from . import charts as charts_mod
 from . import config
-from .data_utils import is_id_like
+from . import diagnostics
+from . import forecasting
+from . import metrics as metrics_mod
+from . import problem_types
+from . import validation
+from .data_utils import detect_column_types, is_id_like
+from .ordinal import OrdinalCumulativeClassifier
 
 MAX_ROWS = 20_000
 COLORS = ["#2563eb", "#f97316", "#10b981", "#ef4444", "#8b5cf6"]
@@ -65,6 +78,7 @@ def _to_py(obj: Any) -> Any:
 
 
 def detect_task(y: pd.Series) -> str:
+    """Heuristik lama dipertahankan untuk kompatibilitas; gunakan problem_types."""
     if pd.api.types.is_numeric_dtype(y):
         nunique = int(y.nunique())
         if nunique > 15:
@@ -74,7 +88,8 @@ def detect_task(y: pd.Series) -> str:
     return "classification"
 
 
-def _algorithm_registry(task: str) -> dict[str, Any]:
+def _algorithm_registry(task: str, class_order: list[str] | None = None) -> dict[str, Any]:
+    task = metrics_mod.normalize_task(task)
     rs = 42
     if task == "classification":
         return {
@@ -86,6 +101,38 @@ def _algorithm_registry(task: str) -> dict[str, Any]:
             "K-Nearest Neighbors": lambda: KNeighborsClassifier(n_neighbors=7, n_jobs=2),
             "Support Vector Machine (RBF)": lambda: SVC(C=1.0, kernel="rbf", gamma="scale"),
             "Neural Network (MLP)": lambda: MLPClassifier(hidden_layer_sizes=(64, 32), max_iter=350, random_state=rs),
+        }
+    if task == "ordinal_classification":
+        bases: dict[str, Any] = {
+            "Logistic Regression": lambda: LogisticRegression(max_iter=1000),
+            "Random Forest": lambda: RandomForestClassifier(n_estimators=150, random_state=rs, n_jobs=2),
+            "Extra Trees": lambda: ExtraTreesClassifier(n_estimators=200, random_state=rs, n_jobs=2),
+            "Gradient Boosting": lambda: GradientBoostingClassifier(n_estimators=120, random_state=rs),
+            "Histogram Gradient Boosting": lambda: HistGradientBoostingClassifier(max_iter=150, random_state=rs),
+            "K-Nearest Neighbors": lambda: KNeighborsClassifier(n_neighbors=7, n_jobs=2),
+            "Neural Network (MLP)": lambda: MLPClassifier(hidden_layer_sizes=(64, 32), max_iter=350, random_state=rs),
+        }
+        return {
+            name: (lambda factory=factory: OrdinalCumulativeClassifier(estimator=factory(), class_order=class_order))
+            for name, factory in bases.items()
+        }
+    if task == "count_prediction":
+        return {
+            "Poisson Gradient Boosting": lambda: HistGradientBoostingRegressor(
+                loss="poisson", max_iter=150, random_state=rs
+            ),
+            "Random Forest": lambda: RandomForestRegressor(n_estimators=150, random_state=rs, n_jobs=2),
+            "Extra Trees": lambda: ExtraTreesRegressor(n_estimators=200, random_state=rs, n_jobs=2),
+            "Gradient Boosting": lambda: GradientBoostingRegressor(loss="poisson", n_estimators=120, random_state=rs),
+            "Ridge": lambda: Ridge(alpha=1.0),
+        }
+    if task == "time_series_forecast":
+        return {
+            "Ridge": lambda: Ridge(alpha=1.0),
+            "Random Forest": lambda: RandomForestRegressor(n_estimators=150, random_state=rs, n_jobs=2),
+            "Extra Trees": lambda: ExtraTreesRegressor(n_estimators=200, random_state=rs, n_jobs=2),
+            "Gradient Boosting": lambda: GradientBoostingRegressor(n_estimators=120, random_state=rs),
+            "Histogram Gradient Boosting": lambda: HistGradientBoostingRegressor(max_iter=150, random_state=rs),
         }
     return {
         "Ridge": lambda: Ridge(alpha=1.0),
@@ -109,7 +156,13 @@ def available_algorithms(task: str) -> list[str]:
 
 
 def _default_algorithms(task: str, available: list[str]) -> list[str]:
-    names = ["Logistic Regression", "Random Forest"] if task == "classification" else ["Ridge", "Random Forest"]
+    task = metrics_mod.normalize_task(task)
+    if task in ("classification", "ordinal_classification"):
+        names = ["Logistic Regression", "Random Forest"]
+    elif task == "count_prediction":
+        names = ["Poisson Gradient Boosting", "Random Forest"]
+    else:
+        names = ["Ridge", "Random Forest"]
     return [n for n in names if n in available] or list(available[:2])
 
 
@@ -199,12 +252,13 @@ def _context_for_ai(df: pd.DataFrame, target: str, task: str, cleaning: dict[str
     lines = [
         f"{cleaning.get('rows_remaining', len(df))} baris bersih x {df.shape[1]} kolom.",
         f"Duplikat dihapus: {cleaning.get('duplicates_removed', 0)} | baris NaN dihapus: {cleaning.get('rows_missing_removed', 0)}.",
+        f"Jenis masalah: {problem_types.task_label(task)} ({task}).",
     ]
     for col in list(df.columns)[:30]:
         s = df[col]
         lines.append(f"- {col}: {s.dtype}, unik={int(s.nunique(dropna=True))}, kosong={int(s.isna().sum())}")
     y = df[target]
-    if task == "classification":
+    if task in ("classification", "ordinal_classification"):
         vc = y.astype(str).value_counts().head(12)
         lines.append("Distribusi kelas target: " + ", ".join(f"{k}={int(v)}" for k, v in vc.items()))
     else:
@@ -222,6 +276,105 @@ def _quick_summary(df: pd.DataFrame) -> str:
     )
 
 
+def _natural_key(value: str) -> tuple[Any, ...]:
+    parts: list[Any] = []
+    digits = ""
+    for ch in str(value):
+        if ch.isdigit():
+            digits += ch
+        else:
+            if digits:
+                parts.append(int(digits))
+                digits = ""
+            parts.append(ch.lower())
+    if digits:
+        parts.append(int(digits))
+    return tuple(parts)
+
+
+def _ordered_classes(classes: list[str], class_order: list[str] | None, raw_target: pd.Series) -> list[str]:
+    present = set(classes)
+    if class_order:
+        order = [str(c) for c in class_order]
+        if len(order) != len(set(order)):
+            raise ValueError("class_order tidak boleh berisi kelas duplikat.")
+        missing = sorted(present - set(order))
+        if missing:
+            raise ValueError(
+                "class_order harus memuat semua kelas target. Kelas yang belum ada: " + ", ".join(missing[:10])
+            )
+        return [c for c in order if c in present]
+    numeric_raw = pd.to_numeric(raw_target, errors="coerce")
+    if numeric_raw.notna().all():
+        mapping = {str(v): float(v) for v in numeric_raw.dropna().unique()}
+        if all(c in mapping for c in present):
+            return sorted(classes, key=lambda c: mapping.get(c, 0.0))
+    return sorted(classes, key=_natural_key)
+
+
+def _predict_with_proba(pipe: Pipeline, X: pd.DataFrame, task: str) -> tuple[np.ndarray, np.ndarray | None]:
+    pred = pipe.predict(X)
+    proba = None
+    if task in ("classification", "ordinal_classification"):
+        model = pipe.named_steps["model"]
+        if hasattr(model, "predict_proba"):
+            try:
+                proba = np.asarray(pipe.predict_proba(X), dtype=float)
+            except Exception:
+                proba = None
+        elif hasattr(model, "decision_function"):
+            try:
+                score = np.asarray(pipe.decision_function(X), dtype=float)
+                if score.ndim == 1:
+                    proba = score
+            except Exception:
+                proba = None
+    return pred, proba
+
+
+def _fit_pipeline(
+    *,
+    name: str,
+    factory: Any,
+    preprocessor: ColumnTransformer,
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    random_state: int,
+    notes: list[str],
+    silent_subsample: bool = False,
+) -> Pipeline:
+    estimator = factory()
+    fit_X, fit_y = X_train, y_train
+    if name == "Support Vector Machine (RBF)" and len(X_train) > SVM_MAX_TRAIN:
+        sampled = X_train.sample(SVM_MAX_TRAIN, random_state=random_state)
+        fit_X, fit_y = sampled, y_train.loc[sampled.index]
+        if not silent_subsample:
+            notes.append(f"SVM dilatih pada subsampel {SVM_MAX_TRAIN:,} baris agar tetap cepat.")
+    pipe = Pipeline([("pre", preprocessor), ("model", estimator)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=ConvergenceWarning)
+        warnings.simplefilter("ignore", category=UserWarning)
+        pipe.fit(fit_X, fit_y)
+    return pipe
+
+
+def _aggregate_folds(fold_metrics: list[dict[str, Any]], primary_key: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    keys: list[str] = []
+    for row in fold_metrics:
+        for key in row:
+            if key not in keys:
+                keys.append(key)
+    mean: dict[str, Any] = {}
+    std: dict[str, Any] = {}
+    for key in keys:
+        vals = [float(row[key]) for row in fold_metrics if isinstance(row.get(key), (int, float))]
+        if not vals:
+            continue
+        mean[key] = round(float(np.mean(vals)), 4)
+        std[key] = round(float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0, 4)
+    return mean, std
+
+
 def run_automl(
     df: pd.DataFrame,
     target: str,
@@ -236,35 +389,227 @@ def run_automl(
     model: str | None = None,
     summary: str = "",
     clean: bool = True,
+    validation_strategy: str = "cv",
+    cv_folds: int = 5,
+    cv_repeats: int = 1,
+    val_size: float = 0.2,
+    time_column: str | None = None,
+    forecast_horizon: int = 1,
+    class_order: list[str] | None = None,
+    confidence_level: float = 0.95,
+    bootstrap_iterations: int = 300,
+    purge_gap: int = 0,
 ) -> dict[str, Any]:
     if target not in df.columns:
         raise ValueError(f"Kolom target '{target}' tidak ditemukan.")
-    if task not in ("auto", "classification", "regression"):
-        raise ValueError("Jenis tugas tidak dikenal.")
+    task_key = str(task or "auto").strip().lower()
+    if task_key != "auto":
+        task_key = metrics_mod.normalize_task(task_key)
+        if task_key not in problem_types.PROBLEM_TYPES:
+            raise ValueError(
+                "Jenis tugas tidak dikenal. Pilihan: auto, " + ", ".join(problem_types.PROBLEM_TYPES) + "."
+            )
+    if not (0.05 <= float(test_size) <= 0.5):
+        raise ValueError("test_size harus antara 0.05 dan 0.5.")
+    if int(cv_folds) < 2:
+        raise ValueError("cv_folds minimal 2.")
+    if int(cv_repeats) < 1:
+        raise ValueError("cv_repeats minimal 1.")
+    if not (0.5 <= float(confidence_level) < 1.0):
+        raise ValueError("confidence_level harus antara 0.5 dan <1.")
+    if int(bootstrap_iterations) < 0 or int(bootstrap_iterations) > 2000:
+        raise ValueError("bootstrap_iterations harus antara 0 dan 2000.")
+    if int(forecast_horizon) < 1:
+        raise ValueError("forecast_horizon minimal 1.")
+    if int(purge_gap) < 0:
+        raise ValueError("purge_gap tidak boleh negatif.")
 
+    recommendation = problem_types.recommend_problem_type(df, target, time_column)
+    resolved_task = recommendation["recommended"] if task_key == "auto" else task_key
     notes: list[str] = []
+    if task_key == "auto":
+        notes.append(
+            f"Jenis masalah ditentukan dari rekomendasi otomatis: {problem_types.task_label(resolved_task)}."
+        )
+
     if clean:
         data, cleaning, clean_notes = clean_data(df, target)
         notes.extend(clean_notes)
     else:
         data = df.dropna(subset=[target]).reset_index(drop=True)
         cleaning = {
-            "rows_original": int(len(df)), "duplicates_removed": 0, "rows_target_missing_removed": int(len(df) - len(data)),
-            "rows_missing_removed": 0, "rows_invalid_target_removed": 0, "rows_remaining": int(len(data)),
-            "missing_strategy": "tanpa pembersihan otomatis (imputasi di pipeline)", "fallback_impute": True,
+            "rows_original": int(len(df)), "duplicates_removed": 0,
+            "rows_target_missing_removed": int(len(df) - len(data)),
+            "rows_missing_removed": 0, "rows_invalid_target_removed": 0,
+            "rows_remaining": int(len(data)),
+            "missing_strategy": "tanpa pembersihan otomatis (imputasi di pipeline)",
+            "fallback_impute": True,
         }
         if len(data) < 20:
             raise ValueError("Butuh minimal 20 baris dengan target terisi untuk menjalankan Auto-ML.")
 
+    # Tentukan kolom waktu sebelum sampling agar data time series tetap urut.
+    detected_time_cols = [c for c in detect_column_types(data).get("datetime", []) if str(c) != str(target)]
+    resolved_time_col = str(time_column) if time_column else None
+    if resolved_time_col and resolved_time_col not in data.columns:
+        raise ValueError(f"Kolom waktu '{resolved_time_col}' tidak ditemukan.")
+    if resolved_task == "time_series_forecast" or str(validation_strategy or "cv").lower() in ("temporal", "temporal_holdout"):
+        if not resolved_time_col:
+            if len(detected_time_cols) == 1:
+                resolved_time_col = str(detected_time_cols[0])
+            elif detected_time_cols:
+                candidates = ", ".join(map(str, detected_time_cols[:8]))
+                raise ValueError(f"Pilih time_column secara eksplisit. Kandidat kolom waktu: {candidates}.")
+    if resolved_task == "time_series_forecast" and not resolved_time_col:
+        raise ValueError(
+            "Peramalan time series membutuhkan time_column. Pilih kolom tanggal/waktu atau konversi data terlebih dahulu."
+        )
+
     if len(data) > MAX_ROWS:
-        data = data.sample(MAX_ROWS, random_state=random_state).reset_index(drop=True)
-        cleaning["rows_sampled"] = int(MAX_ROWS)
-        notes.append(f"Dataset besar: Auto-ML memakai sampel acak {MAX_ROWS:,} baris.")
+        if resolved_task == "time_series_forecast" and resolved_time_col:
+            parsed_order = pd.to_datetime(data[resolved_time_col], errors="coerce", format="mixed")
+            ordered = data.assign(__myth_order=parsed_order).sort_values(
+                "__myth_order", kind="stable"
+            ).tail(MAX_ROWS)
+            data = ordered.drop(columns=["__myth_order"]).reset_index(drop=True)
+            cleaning["rows_sampled"] = int(MAX_ROWS)
+            notes.append(f"Dataset besar: Auto-ML memakai {MAX_ROWS:,} baris terakhir sesuai urutan waktu.")
+        else:
+            data = data.sample(MAX_ROWS, random_state=random_state).reset_index(drop=True)
+            cleaning["rows_sampled"] = int(MAX_ROWS)
+            notes.append(f"Dataset besar: Auto-ML memakai sampel acak {MAX_ROWS:,} baris.")
 
-    resolved_task = detect_task(data[target]) if task == "auto" else task
+    return _run_automl_core(
+        data=data, target=target, resolved_task=resolved_task, task_key=task_key,
+        recommendation=recommendation, cleaning=cleaning, notes=notes,
+        test_size=test_size, random_state=random_state, dataset_id=dataset_id,
+        algorithms=algorithms, algorithm_choice=algorithm_choice, use_ai=use_ai,
+        model=model, summary=summary, validation_strategy=validation_strategy,
+        cv_folds=cv_folds, cv_repeats=cv_repeats, val_size=val_size,
+        resolved_time_col=resolved_time_col, forecast_horizon=forecast_horizon,
+        class_order=class_order, confidence_level=confidence_level,
+        bootstrap_iterations=bootstrap_iterations, purge_gap=purge_gap,
+    )
 
-    y_raw = data[target]
-    X = data.drop(columns=[target]).copy()
+
+def _run_automl_core(
+    *,
+    data: pd.DataFrame,
+    target: str,
+    resolved_task: str,
+    task_key: str,
+    recommendation: dict[str, Any],
+    cleaning: dict[str, Any],
+    notes: list[str],
+    test_size: float,
+    random_state: int,
+    dataset_id: str,
+    algorithms: list[str] | None,
+    algorithm_choice: dict[str, Any] | None,
+    use_ai: bool,
+    model: str | None,
+    summary: str,
+    validation_strategy: str,
+    cv_folds: int,
+    cv_repeats: int,
+    val_size: float,
+    resolved_time_col: str | None,
+    forecast_horizon: int,
+    class_order: list[str] | None,
+    confidence_level: float,
+    bootstrap_iterations: int,
+    purge_gap: int,
+) -> dict[str, Any]:
+    classes: list[str] = []
+    forecast_meta: dict[str, Any] | None = None
+    times_out: pd.Series | None = None
+    time_order_arr: np.ndarray | None = None
+    X: pd.DataFrame
+    y: pd.Series
+
+    if resolved_task == "time_series_forecast":
+        assert resolved_time_col is not None
+        X, y, times_out, forecast_meta = forecasting.build_supervised(
+            data, target, resolved_time_col, horizon=int(forecast_horizon)
+        )
+        if forecast_meta.get("dropped_invalid_time_or_target"):
+            notes.append(
+                f"{forecast_meta['dropped_invalid_time_or_target']} baris dengan waktu/target tidak valid diabaikan."
+            )
+        time_order_arr = pd.to_datetime(times_out, errors="coerce").to_numpy()
+        classes = []
+    else:
+        frame = data.copy().reset_index(drop=True)
+        raw_target = frame[target]
+        if resolved_task in ("classification", "ordinal_classification"):
+            y_str = raw_target.astype(str)
+            counts = y_str.value_counts()
+            small = counts[counts < 2].index.tolist()
+            if small:
+                mask = ~y_str.isin(small)
+                frame = frame[mask].reset_index(drop=True)
+                y_str = y_str[mask].reset_index(drop=True)
+                notes.append(f"Kelas dengan <2 baris diabaikan: {', '.join(map(str, small[:8]))}.")
+            if y_str.nunique() < 2:
+                raise ValueError("Target klasifikasi hanya punya satu kelas yang valid.")
+            if y_str.nunique() > 50:
+                raise ValueError(f"Target punya {y_str.nunique()} kelas; terlalu banyak untuk Auto-ML baseline. Pilih target lain.")
+            base_classes = sorted(y_str.unique().tolist())
+            if resolved_task == "ordinal_classification":
+                classes = _ordered_classes(base_classes, class_order, raw_target)
+            else:
+                classes = base_classes
+            if len(classes) < 2:
+                raise ValueError("Klasifikasi ordinal membutuhkan minimal 2 kelas terurut.")
+            y = y_str
+        else:
+            y_num = pd.to_numeric(raw_target, errors="coerce")
+            mask = y_num.notna()
+            invalid = int((~mask).sum())
+            if invalid:
+                cleaning["rows_invalid_target_removed"] = invalid
+                notes.append(f"{invalid} baris dengan target non-numerik diabaikan.")
+                frame = frame[mask].reset_index(drop=True)
+                y_num = y_num[mask].reset_index(drop=True)
+            if len(y_num) < 20:
+                raise ValueError(f"Baris valid terlalu sedikit untuk {problem_types.task_label(resolved_task)}.")
+            if y_num.nunique() < 2:
+                raise ValueError("Target konstan/tidak memiliki variasi; tidak dapat dilatih.")
+            if resolved_task == "count_prediction":
+                if bool((y_num < 0).any()):
+                    raise ValueError(
+                        "Target count_prediction harus bilangan bulat non-negatif; gunakan regresi untuk target negatif."
+                    )
+                if bool(((y_num % 1).abs() > 1e-9).any()):
+                    raise ValueError(
+                        "Target count_prediction harus bilangan bulat non-negatif; gunakan regresi untuk target kontinu."
+                    )
+            y = y_num
+            classes = []
+
+        if len(frame) < 20:
+            raise ValueError(
+                f"Butuh minimal 20 baris valid untuk Auto-ML (tersisa {len(frame)} setelah pemfilteran target)."
+            )
+        if (
+            resolved_task != "time_series_forecast"
+            and str(validation_strategy or "cv").lower() in ("temporal", "temporal_holdout")
+        ):
+            if not resolved_time_col:
+                raise ValueError(
+                    "Validasi temporal membutuhkan time_column. Pilih kolom tanggal/waktu pada dataset."
+                )
+            if resolved_time_col not in frame.columns:
+                raise ValueError(f"Kolom waktu '{resolved_time_col}' tidak ditemukan.")
+            parsed_times = pd.to_datetime(frame[resolved_time_col], errors="coerce", format="mixed")
+            bad_times = int(parsed_times.isna().sum())
+            if bad_times:
+                raise ValueError(
+                    f"Kolom waktu '{resolved_time_col}' memiliki {bad_times} nilai tidak valid/tidak dapat diurutkan."
+                )
+            time_order_arr = parsed_times.to_numpy()
+        X = frame.drop(columns=[target]).copy()
+
     empty_cols = [c for c in X.columns if X[c].notna().sum() == 0]
     if empty_cols:
         X = X.drop(columns=empty_cols)
@@ -276,45 +621,44 @@ def run_automl(
     if X.shape[1] == 0:
         raise ValueError("Tidak ada kolom fitur yang tersisa setelah kolom target/ID diabaikan.")
 
-    for col in X.columns:
-        if not (pd.api.types.is_numeric_dtype(X[col]) or pd.api.types.is_bool_dtype(X[col])):
+    detected_dates = set(detect_column_types(X).get("datetime", []))
+    for col in list(X.columns):
+        if col in detected_dates or pd.api.types.is_datetime64_any_dtype(X[col]):
+            parsed = pd.to_datetime(X[col], errors="coerce", format="mixed")
+            X[col] = (parsed - pd.Timestamp("1970-01-01")) / pd.Timedelta(seconds=1)
+        elif not (pd.api.types.is_numeric_dtype(X[col]) or pd.api.types.is_bool_dtype(X[col])):
             X[col] = X[col].astype(object).where(X[col].notna(), "Tidak diketahui").astype(str)
+    X = X.reset_index(drop=True)
+    y = y.reset_index(drop=True)
 
-    if resolved_task == "classification":
-        y = y_raw.astype(str)
-        counts = y.value_counts()
-        small = counts[counts < 2].index.tolist()
-        if small:
-            mask = ~y.isin(small)
-            X, y = X[mask].reset_index(drop=True), y[mask].reset_index(drop=True)
-            notes.append(f"Kelas dengan <2 baris diabaikan: {', '.join(map(str, small[:8]))}.")
-        if y.nunique() < 2:
-            raise ValueError("Target klasifikasi hanya punya satu kelas yang valid.")
-        if y.nunique() > 50:
-            raise ValueError(f"Target punya {y.nunique()} kelas; terlalu banyak untuk Auto-ML baseline. Pilih target lain.")
-        try:
-            stratify = y if y.value_counts().min() >= 2 else None
-            X_train, X_test, y_train, y_test = train_test_split(
-                X, y, test_size=test_size, random_state=random_state, stratify=stratify)
-        except ValueError:
-            X_train, X_test, y_train, y_test = train_test_split(
-                X, y, test_size=test_size, random_state=random_state)
-        classes = sorted(y.unique().tolist())
+    if resolved_task == "time_series_forecast":
+        requested = str(validation_strategy or "cv").strip().lower()
+        split_strategy = "temporal_holdout" if requested in ("holdout", "temporal_holdout") else "temporal"
+        effective_gap = max(int(purge_gap), int(forecast_horizon))
     else:
-        y = pd.to_numeric(y_raw, errors="coerce")
-        mask = y.notna()
-        invalid = int((~mask).sum())
-        if invalid:
-            cleaning["rows_invalid_target_removed"] = invalid
-            notes.append(f"{invalid} baris dengan target non-numerik diabaikan.")
-            X, y = X[mask].reset_index(drop=True), y[mask].reset_index(drop=True)
-        if len(y) < 20:
-            raise ValueError("Baris valid terlalu sedikit untuk regresi.")
-        X_train, X_test, y_train, y_test = train_test_split(
-            X, y, test_size=test_size, random_state=random_state)
-        classes = []
+        split_strategy = str(validation_strategy or "cv").strip().lower()
+        if split_strategy not in ("cv", "holdout", "temporal", "temporal_holdout"):
+            raise ValueError("validation_strategy harus 'cv', 'holdout', 'temporal', atau 'temporal_holdout'.")
+        if split_strategy in ("temporal", "temporal_holdout"):
+            effective_gap = int(purge_gap)
+        else:
+            effective_gap = 0
 
-    registry = _algorithm_registry(resolved_task)
+    split = validation.make_splits(
+        y.to_numpy(), resolved_task,
+        validation_strategy=split_strategy, test_size=float(test_size),
+        cv_folds=int(cv_folds), cv_repeats=int(cv_repeats),
+        random_state=int(random_state), time_order=time_order_arr,
+        purge_gap=effective_gap, val_size=float(val_size),
+    )
+    if effective_gap:
+        notes.append(
+            f"Validasi temporal memakai purge gap {effective_gap} baris agar target masa depan tidak bocor ke data latih."
+        )
+
+    registry = _algorithm_registry(
+        resolved_task, classes if resolved_task == "ordinal_classification" else None
+    )
     available = list(registry.keys())
     choice: dict[str, Any]
     if algorithms:
@@ -345,71 +689,113 @@ def run_automl(
         notes.append(f"AI memilih algoritma: {', '.join(choice['algorithms'])}.")
     choice["available"] = available
 
-    preprocessor = _build_preprocessor(X_train)
-    results: dict[str, dict[str, Any]] = {}
-    fitted: dict[str, Pipeline] = {}
-    for name in choice["algorithms"]:
-        estimator = registry[name]()
-        try:
-            fit_X, fit_y = X_train, y_train
-            if name == "Support Vector Machine (RBF)" and len(X_train) > SVM_MAX_TRAIN:
-                sampled = X_train.sample(SVM_MAX_TRAIN, random_state=random_state)
-                fit_X, fit_y = sampled, y_train.loc[sampled.index]
-                notes.append(f"SVM dilatih pada subsampel {SVM_MAX_TRAIN:,} baris agar tetap cepat.")
-            pipe = Pipeline([("pre", clone(preprocessor)), ("model", estimator)])
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", category=ConvergenceWarning)
-                warnings.simplefilter("ignore", category=UserWarning)
-                pipe.fit(fit_X, fit_y)
-            pred = pipe.predict(X_test)
-            if resolved_task == "classification":
-                metrics: dict[str, Any] = {
-                    "accuracy": round(float(accuracy_score(y_test, pred)), 4),
-                    "f1_macro": round(float(f1_score(y_test, pred, average="macro", zero_division=0)), 4),
-                    "f1_weighted": round(float(f1_score(y_test, pred, average="weighted", zero_division=0)), 4),
-                    "precision_macro": round(float(precision_score(y_test, pred, average="macro", zero_division=0)), 4),
-                    "recall_macro": round(float(recall_score(y_test, pred, average="macro", zero_division=0)), 4),
-                }
-                if len(classes) == 2:
-                    try:
-                        fitted_model = pipe.named_steps["model"]
-                        score = None
-                        if hasattr(fitted_model, "predict_proba"):
-                            score = pipe.predict_proba(X_test)[:, 1]
-                        elif hasattr(fitted_model, "decision_function"):
-                            score = pipe.decision_function(X_test)
-                        if score is not None:
-                            metrics["roc_auc"] = round(
-                                float(roc_auc_score((y_test == classes[1]).astype(int), score)), 4
-                            )
-                    except Exception:
-                        pass
-            else:
-                pred_num = np.asarray(pred, dtype=float)
-                y_true = np.asarray(y_test, dtype=float)
-                mask_nz = y_true != 0
-                metrics = {
-                    "r2": round(float(r2_score(y_true, pred_num)), 4),
-                    "rmse": round(float(root_mean_squared_error(y_true, pred_num)), 4),
-                    "mae": round(float(mean_absolute_error(y_true, pred_num)), 4),
-                }
-                if mask_nz.sum() > 0:
-                    metrics["mape_pct"] = round(float(np.mean(np.abs((y_true[mask_nz] - pred_num[mask_nz]) / y_true[mask_nz])) * 100), 2)
-            results[name] = metrics
-            fitted[name] = pipe
-        except Exception as exc:
-            notes.append(f"Model {name} gagal dijalankan: {type(exc).__name__}: {str(exc)[:160]}")
+    primary_key, higher_is_better = metrics_mod.primary_metric(resolved_task)
+    preprocessor = _build_preprocessor(X)
+    models: dict[str, dict[str, Any]] = {}
 
-    if not results:
+    for name in choice["algorithms"]:
+        factory = registry[name]
+        fold_records: list[dict[str, Any]] = []
+        failed = False
+        for fold in split["folds"]:
+            tr_idx = fold["train_idx"]
+            va_idx = fold["val_idx"]
+            try:
+                pipe = _fit_pipeline(
+                    name=name, factory=factory, preprocessor=clone(preprocessor),
+                    X_train=X.iloc[tr_idx], y_train=y.iloc[tr_idx],
+                    random_state=int(random_state), notes=notes, silent_subsample=True,
+                )
+                pred, proba = _predict_with_proba(pipe, X.iloc[va_idx], resolved_task)
+                fold_metrics = metrics_mod.compute_metrics(
+                    resolved_task, y.iloc[va_idx].to_numpy(), pred,
+                    proba=proba, classes=classes or None, class_order=classes or None,
+                )
+                fold_records.append({
+                    "repeat": int(fold.get("repeat", 0)),
+                    "fold": int(fold.get("fold", 0)),
+                    "metrics": fold_metrics,
+                })
+            except Exception as exc:
+                notes.append(
+                    f"Model {name} gagal pada fold {fold.get('fold')}: {type(exc).__name__}: {str(exc)[:160]}"
+                )
+                failed = True
+                break
+        if failed or not fold_records:
+            continue
+        mean, std = _aggregate_folds([row["metrics"] for row in fold_records], primary_key)
+        primary_mean = mean.get(primary_key)
+        if primary_mean is None:
+            notes.append(f"Model {name} tidak memiliki metrik utama {primary_key} yang valid.")
+            continue
+        models[name] = {
+            **mean,
+            "cv_mean": mean,
+            "cv_std": std,
+            "cv": {
+                "mean": mean,
+                "std": std,
+                "primary_metric": primary_key,
+                "primary_mean": primary_mean,
+                "primary_std": std.get(primary_key),
+                "folds": fold_records,
+            },
+        }
+
+    if not models:
         raise ValueError("Semua model gagal dijalankan. " + " | ".join(notes[-3:]))
 
-    primary = "f1_macro" if resolved_task == "classification" else "r2"
-    best_name = max(results, key=lambda n: results[n].get(primary, -1e9))
-    best_pipe = fitted[best_name]
-    best_pred = best_pipe.predict(X_test)
+    if higher_is_better:
+        best_name = max(models, key=lambda n: float(models[n]["cv"]["primary_mean"]))
+    else:
+        best_name = min(models, key=lambda n: float(models[n]["cv"]["primary_mean"]))
+
+    refit_idx = split["refit_idx"]
+    best_pipe = _fit_pipeline(
+        name=best_name, factory=registry[best_name], preprocessor=clone(preprocessor),
+        X_train=X.iloc[refit_idx], y_train=y.iloc[refit_idx],
+        random_state=int(random_state), notes=notes, silent_subsample=False,
+    )
+    test_idx = split["test_idx"]
+    X_test = X.iloc[test_idx]
+    y_test = y.iloc[test_idx]
+    best_pred, best_test_proba = _predict_with_proba(best_pipe, X_test, resolved_task)
+    test_metrics = metrics_mod.compute_metrics(
+        resolved_task, y_test.to_numpy(), best_pred,
+        proba=best_test_proba, classes=classes or None, class_order=classes or None,
+    )
+    bootstrap = diagnostics.bootstrap_intervals(
+        resolved_task, y_test.to_numpy(), best_pred, y_proba=best_test_proba,
+        classes=classes or None, class_order=classes or None,
+        iterations=int(bootstrap_iterations), confidence_level=float(confidence_level),
+        random_state=int(random_state),
+    )
+    models[best_name]["test"] = {
+        "metrics": test_metrics,
+        "confidence_interval": bootstrap.get("metrics", {}),
+        "n_test": int(len(test_idx)),
+    }
+
+    test_time_values = None
+    if resolved_task == "time_series_forecast" and times_out is not None:
+        test_time_values = times_out.iloc[test_idx].to_numpy()
+    elif split.get("time_ordered") and time_order_arr is not None:
+        test_time_values = np.asarray(time_order_arr)[test_idx]
+
+    data_diag = diagnostics.build_data_diagnostics(data, target, resolved_task)
+    model_y_true = y_test.to_numpy()
+    if resolved_task in ("classification", "ordinal_classification"):
+        model_y_true = np.asarray([str(v) for v in model_y_true])
+    model_diag = diagnostics.build_model_diagnostics(
+        task=resolved_task, y_true=model_y_true, y_pred=best_pred,
+        y_proba=best_test_proba, classes=classes or None,
+        class_order=classes if resolved_task == "ordinal_classification" else None,
+        time_values=test_time_values, confidence_level=float(confidence_level),
+    )
+
     best_model = best_pipe.named_steps["model"]
     pre = best_pipe.named_steps["pre"]
-
     importance: list[dict[str, Any]] = []
     try:
         names = [str(n) for n in pre.get_feature_names_out()]
@@ -427,7 +813,7 @@ def run_automl(
 
     if not importance:
         try:
-            scoring = "f1_macro" if resolved_task == "classification" else "r2"
+            scoring = "f1_macro" if resolved_task in ("classification", "ordinal_classification") else "r2"
             X_imp, y_imp = X_test, y_test
             if len(X_imp) > 1000:
                 sampled = X_imp.sample(1000, random_state=random_state)
@@ -436,7 +822,10 @@ def run_automl(
                 best_pipe, X_imp, y_imp, scoring=scoring, n_repeats=3,
                 random_state=random_state, n_jobs=1,
             )
-            pairs = sorted(zip([str(c) for c in X_imp.columns], perm.importances_mean), key=lambda t: t[1], reverse=True)[:15]
+            pairs = sorted(
+                zip([str(c) for c in X_imp.columns], perm.importances_mean),
+                key=lambda t: t[1], reverse=True,
+            )[:15]
             importance = [{"feature": n, "importance": round(float(v), 6)} for n, v in pairs]
         except Exception:
             importance = []
@@ -460,13 +849,25 @@ def run_automl(
         p = out_dir / f"{run_id}_feature_importance.png"
         fig.savefig(p, dpi=110, bbox_inches="tight", facecolor="white")
         plt.close(fig)
-        charts.append({"title": "Feature Importance", "caption": f"Kontribusi fitur teratas pada model terbaik ({best_name}).", "path": config.rel(p)})
+        charts.append({
+            "title": "Feature Importance",
+            "caption": f"Kontribusi fitur teratas pada model terbaik ({best_name}).",
+            "path": config.rel(p),
+        })
 
-    if resolved_task == "classification":
-        labels = sorted(set(y_test.tolist()) | set(pd.Series(best_pred).astype(str).tolist()))
+    if resolved_task in ("classification", "ordinal_classification"):
+        y_true_str = pd.Series(y_test).astype(str)
+        pred_str = pd.Series(best_pred).astype(str)
+        union = sorted(set(y_true_str.tolist()) | set(pred_str.tolist()))
+        if resolved_task == "ordinal_classification":
+            labels = [c for c in classes if c in union] or union
+        else:
+            labels = union
         if 2 <= len(labels) <= 12:
-            cm = confusion_matrix(y_test, pd.Series(best_pred).astype(str), labels=labels)
-            fig, ax = plt.subplots(figsize=(max(4.5, 0.7 * len(labels) + 2.5), max(4.0, 0.6 * len(labels) + 2.2)))
+            cm = confusion_matrix(y_true_str, pred_str, labels=labels)
+            fig, ax = plt.subplots(
+                figsize=(max(4.5, 0.7 * len(labels) + 2.5), max(4.0, 0.6 * len(labels) + 2.2))
+            )
             ax.imshow(cm, cmap="Blues")
             ax.set_xticks(range(len(labels)), labels, rotation=45, ha="right", fontsize=8)
             ax.set_yticks(range(len(labels)), labels, fontsize=8)
@@ -482,7 +883,11 @@ def run_automl(
             p = out_dir / f"{run_id}_confusion_matrix.png"
             fig.savefig(p, dpi=110, bbox_inches="tight", facecolor="white")
             plt.close(fig)
-            charts.append({"title": "Confusion Matrix", "caption": f"Confusion matrix data uji untuk model terbaik ({best_name}).", "path": config.rel(p)})
+            charts.append({
+                "title": "Confusion Matrix",
+                "caption": f"Confusion matrix data uji untuk model terbaik ({best_name}).",
+                "path": config.rel(p),
+            })
     else:
         y_true = np.asarray(y_test, dtype=float)
         y_hat = np.asarray(best_pred, dtype=float)
@@ -501,25 +906,116 @@ def run_automl(
         p = out_dir / f"{run_id}_actual_vs_pred.png"
         fig.savefig(p, dpi=110, bbox_inches="tight", facecolor="white")
         plt.close(fig)
-        charts.append({"title": "Aktual vs Prediksi", "caption": f"Perbandingan nilai aktual dan prediksi pada data uji ({best_name}).", "path": config.rel(p)})
+        charts.append({
+            "title": "Aktual vs Prediksi",
+            "caption": f"Perbandingan nilai aktual dan prediksi pada data uji ({best_name}).",
+            "path": config.rel(p),
+        })
+
+    charts.extend(diagnostics.generate_diagnostic_charts(
+        task=resolved_task, y_true=model_y_true, y_pred=best_pred,
+        model_diag=model_diag, out_dir=out_dir, run_id=run_id,
+        time_values=test_time_values,
+    ))
+
+    best_cv = models[best_name]["cv"]
+    uncertainty = {
+        "confidence_level": float(confidence_level),
+        "bootstrap": bootstrap,
+        "cv_std": best_cv["std"],
+        "prediction_interval": model_diag.get("prediction_interval"),
+        "note": (
+            "Interval kepercayaan metrik dihitung dengan bootstrap persentil pada data uji; "
+            "std CV menunjukkan variasi antar-fold/repeat."
+        ),
+    }
+    validation_payload = {
+        "strategy": split["strategy"],
+        "validation_strategy": split["validation_strategy"],
+        "cv_folds_requested": split["cv_folds_requested"],
+        "cv_folds_used": split["cv_folds_used"],
+        "cv_repeats": split["cv_repeats"],
+        "random_state": int(random_state),
+        "test_size": float(test_size),
+        "val_size": float(val_size),
+        "n_dev": split["n_dev"],
+        "n_test": split["n_test"],
+        "avg_train_fold": split["n_train"],
+        "avg_val_fold": split["n_val"],
+        "primary_metric": primary_key,
+        "higher_is_better": bool(higher_is_better),
+        "time_ordered": bool(split["time_ordered"]),
+        "purge_gap": int(effective_gap),
+        "purged_rows": split["purged_rows"],
+        "test_locked": True,
+        "selection": (
+            "Model dipilih berdasarkan metrik utama CV pada data non-test; "
+            "test hanya dievaluasi sekali untuk model terpilih."
+        ),
+        "protocol": (
+            "Test diisolasi sejak awal; pemilihan model memakai "
+            + ("rolling-origin temporal." if split["time_ordered"] else "repeated K-Fold/stratified CV.")
+        ),
+    }
+    cv_payload = {
+        "strategy": split["strategy"],
+        "folds": split["cv_folds_used"],
+        "repeats": split["cv_repeats"],
+        "primary_metric": primary_key,
+        "higher_is_better": bool(higher_is_better),
+        "metric_mean": best_cv["mean"],
+        "metric_std": best_cv["std"],
+        "note": f"Rata-rata {split['cv_folds_used']} fold × {split['cv_repeats']} repeat.",
+    }
+    best_cv_metrics = {
+        "metric": primary_key,
+        "mean": best_cv["primary_mean"],
+        "std": best_cv["primary_std"],
+        "metrics_mean": best_cv["mean"],
+        "metrics_std": best_cv["std"],
+    }
+
+    try:
+        n_features = int(len(pre.get_feature_names_out()))
+    except Exception:
+        n_features = int(X.shape[1])
 
     cleaning["rows_used"] = int(len(X))
     return _to_py({
+        "schema_version": 2,
         "target": target,
         "task": resolved_task,
-        "task_requested": task,
+        "problem_type": resolved_task,
+        "task_label": problem_types.task_label(resolved_task),
+        "task_requested": task_key,
+        "task_recommendation": recommendation,
         "n_rows": int(len(X)),
-        "n_train": int(len(X_train)),
-        "n_test": int(len(X_test)),
-        "n_features": int(len(pre.get_feature_names_out())),
+        "n_train": int(split["n_dev"]),
+        "n_val": int(split["n_val"]),
+        "n_test": int(split["n_test"]),
+        "n_features": n_features,
         "classes": classes[:50],
-        "models": results,
+        "models": models,
         "best_model": best_name,
-        "best_metrics": results[best_name],
+        "best_metrics": test_metrics,
+        "best_cv_metrics": best_cv_metrics,
+        "cv": cv_payload,
+        "validation": validation_payload,
+        "split": {
+            "n_dev": int(split["n_dev"]),
+            "n_train_avg_fold": int(split["n_train"]),
+            "n_val_avg_fold": int(split["n_val"]),
+            "n_test": int(split["n_test"]),
+            "n_dev_purged": int(split["purged_rows"]),
+        },
+        "uncertainty": uncertainty,
+        "diagnostics": {"data": data_diag, "model": model_diag},
         "feature_importance": importance,
         "charts": charts,
         "notes": notes,
         "test_size": float(test_size),
+        "random_state": int(random_state),
         "cleaning": cleaning,
         "algorithm_choice": choice,
+        "forecasting": forecast_meta,
     })

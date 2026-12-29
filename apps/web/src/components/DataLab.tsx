@@ -9,8 +9,8 @@ import ReportCard from "./ReportCard";
 import { EmptyState, ErrorBanner, Notice, SectionCard, Spinner, StatCard } from "./ui";
 import {
   api, artifactUrl, BTN_DANGER, BTN_PRIMARY, BTN_SECONDARY, CARD, formatDate, formatNumber, INPUT, LABEL, postJson,
-  type ChartItem, type DatasetDetail, type DatasetItem, type LatestML, type LatestRefinery, type MLResult,
-  type RefineryResult, type ReportItem, type SandboxOutput,
+  type ChartItem, type DatasetDetail, type DatasetItem, type LatestML, type LatestRefinery, type MLModelResult,
+  type MLRecommendation, type MLResult, type RefineryResult, type ReportItem, type SandboxOutput,
 } from "@/lib/api";
 
 type SubTab = "ringkasan" | "grafik" | "automl" | "refinery" | "sandbox" | "laporan";
@@ -43,6 +43,109 @@ function suggestTarget(columns: string[]): string {
 
 function round(value: number, digits = 2): string {
   return value.toLocaleString("id-ID", { maximumFractionDigits: digits, minimumFractionDigits: 0 });
+}
+
+const TASK_LABELS: Record<string, string> = {
+  classification: "Klasifikasi",
+  regression: "Regresi",
+  ordinal_classification: "Klasifikasi Ordinal",
+  count_prediction: "Prediksi Jumlah (Count)",
+  time_series_forecast: "Peramalan Time Series",
+};
+
+const METRIC_LABELS: Record<string, string> = {
+  accuracy: "Akurasi", f1_macro: "F1-macro", f1_weighted: "F1-weighted",
+  precision_macro: "Presisi-macro", recall_macro: "Recall-macro",
+  r2: "R²", rmse: "RMSE", mae: "MAE", mape_pct: "MAPE (%)",
+  qwk: "QWK", poisson_deviance: "Poisson deviance",
+};
+
+function taskLabel(task?: string): string {
+  if (!task) return "-";
+  return TASK_LABELS[task] || task;
+}
+
+function metricLabel(key?: string): string {
+  if (!key) return "Metrik";
+  return METRIC_LABELS[key] || key;
+}
+
+function num(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function primaryMetricForTask(task?: string): string {
+  if (task === "classification") return "f1_macro";
+  if (task === "ordinal_classification") return "qwk";
+  if (task === "count_prediction" || task === "time_series_forecast") return "rmse";
+  return "r2";
+}
+
+function modelCvValue(metrics: MLModelResult, key: string): { mean: number | null; std: number | null } {
+  const cvMean = metrics.cv?.mean?.[key];
+  const cvStd = metrics.cv?.std?.[key];
+  return {
+    mean: num(cvMean) ?? num(metrics[key]),
+    std: num(cvStd),
+  };
+}
+
+function diagnosticHighlights(ml: MLResult): { label: string; value: string }[] {
+  const out: { label: string; value: string }[] = [];
+  const data = ml.diagnostics?.data;
+  const model = ml.diagnostics?.model;
+  if (data?.missing_pct != null) out.push({ label: "Sel kosong", value: `${formatNumber(data.missing_pct, 2)}%` });
+  if (data?.duplicate_rows != null) out.push({ label: "Baris duplikat", value: formatNumber(data.duplicate_rows) });
+  const vif = data?.multicollinearity?.vif || [];
+  if (vif.length) {
+    const top = vif.slice(0, 3).map((v) => `${v.feature} (${formatNumber(v.vif, 2)})`).join(", ");
+    out.push({ label: "VIF tertinggi", value: top });
+  }
+  if (data?.multicollinearity?.condition_number != null) {
+    out.push({ label: "Condition number", value: formatNumber(data.multicollinearity.condition_number, 2) });
+  }
+  if (data?.outliers?.length) {
+    const top = data.outliers.slice(0, 3).map((o) => `${o.feature} (${o.count})`).join(", ");
+    out.push({ label: "Outlier IQR", value: top });
+  }
+  const assumptions = model?.assumptions;
+  const normality = assumptions?.normality_residuals as { jarque_bera_p?: number | null; status?: string } | undefined;
+  if (normality) {
+    out.push({
+      label: "Normalitas residual",
+      value: `${normality.status || "-"}${normality.jarque_bera_p != null ? ` (p=${formatNumber(normality.jarque_bera_p, 4)})` : ""}`,
+    });
+  }
+  const bp = assumptions?.homoscedasticity_breusch_pagan as { p_value?: number | null; status?: string } | undefined;
+  if (bp) {
+    out.push({
+      label: "Heteroskedastisitas (BP)",
+      value: `${bp.status || "-"}${bp.p_value != null ? ` (p=${formatNumber(bp.p_value, 4)})` : ""}`,
+    });
+  }
+  const dw = assumptions?.independence_durbin_watson as { stat?: number | null; status?: string } | undefined;
+  if (dw) out.push({ label: "Durbin-Watson", value: `${formatNumber(dw.stat, 3)} (${dw.status || "-"})` });
+  const ac = model?.residual_autocorrelation;
+  if (ac) {
+    out.push({
+      label: "Autokorelasi residual",
+      value: `${ac.status || "-"}${ac.ljung_box_p != null ? ` (Ljung-Box p=${formatNumber(ac.ljung_box_p, 4)})` : ""}`,
+    });
+  }
+  if (model?.adjacent_accuracy != null) {
+    out.push({ label: "Adjacent accuracy", value: formatNumber(model.adjacent_accuracy) });
+  }
+  if (model?.probabilities?.mean_max_confidence != null) {
+    out.push({ label: "Rata-rata keyakinan probabilitas", value: formatNumber(model.probabilities.mean_max_confidence) });
+  }
+  const pi = ml.uncertainty?.prediction_interval;
+  if (pi && pi.residual_lower != null && pi.residual_upper != null) {
+    out.push({
+      label: `Interval prediksi ${Math.round((pi.confidence_level || 0.95) * 100)}%`,
+      value: `prediksi ${formatNumber(pi.residual_lower)} s.d. ${formatNumber(pi.residual_upper)}`,
+    });
+  }
+  return out;
 }
 
 function buildDraft(detail: DatasetDetail, ml: MLResult | null, refinery: RefineryResult | null): string {
@@ -94,13 +197,15 @@ function buildDraft(detail: DatasetDetail, ml: MLResult | null, refinery: Refine
   }
   const topFeature = ml?.feature_importance?.[0];
   if (ml) {
-    const primary = ml.task === "classification"
-      ? (typeof ml.best_metrics.accuracy === "number" ? `akurasi ${round(ml.best_metrics.accuracy, 3)}` : "")
-      : (typeof ml.best_metrics.r2 === "number" ? `R² ${round(ml.best_metrics.r2, 3)}` : "");
+    const primaryKey = ml.validation?.primary_metric || ml.cv?.primary_metric || primaryMetricForTask(ml.task);
+    const testValue = num(ml.best_metrics[primaryKey]);
+    const cvMean = num(ml.best_cv_metrics?.mean) ?? modelCvValue(ml.models[ml.best_model] || {}, primaryKey).mean;
+    const cvStd = num(ml.best_cv_metrics?.std) ?? modelCvValue(ml.models[ml.best_model] || {}, primaryKey).std;
+    const parts: string[] = [];
+    if (cvMean != null) parts.push(`CV ${metricLabel(primaryKey)} ${round(cvMean, 3)}${cvStd != null ? ` ± ${round(cvStd, 3)}` : ""}`);
+    if (testValue != null) parts.push(`test final ${metricLabel(primaryKey)} ${round(testValue, 3)}`);
     findings.push(
-      `Model terbaik **${ml.best_model}** untuk memprediksi **${ml.target}** memperoleh ${primary || "metrik pada tabel model"}` +
-      (typeof ml.best_metrics.f1_macro === "number" ? ` dan F1-macro ${round(ml.best_metrics.f1_macro, 3)}` : "") +
-      (typeof ml.best_metrics.rmse === "number" ? ` dengan RMSE ${round(ml.best_metrics.rmse, 3)}` : "") + ".",
+      `Model terbaik **${ml.best_model}** untuk memprediksi **${ml.target}** (${ml.task_label || taskLabel(ml.task)}) memperoleh ${parts.join(" dan ") || "metrik pada tabel model"}.`,
     );
     if (topFeature) findings.push(`Fitur paling berpengaruh dalam model adalah **${topFeature.feature}** dengan importance ${round(topFeature.importance, 3)}.`);
   }
@@ -125,20 +230,35 @@ function buildDraft(detail: DatasetDetail, ml: MLResult | null, refinery: Refine
   lines.push("## Analisis Mendalam");
   lines.push("");
   if (ml) {
+    const primaryKey = ml.validation?.primary_metric || ml.cv?.primary_metric || primaryMetricForTask(ml.task);
+    const strategy = ml.validation?.strategy || "split";
+    const folds = ml.validation?.cv_folds_used;
+    const repeats = ml.validation?.cv_repeats || 1;
     lines.push(
-      `Auto-ML melatih model pada ${ml.n_train} baris data latih dan menguji pada ${ml.n_test} baris data uji menggunakan ${ml.n_features} fitur. ` +
-      `Pemilihan algoritma dilakukan secara ${ml.algorithm_choice?.source === "ai" ? "oleh AI" : "deterministik oleh sistem"} dengan seed 42.`,
+      `Auto-ML memakai ${ml.n_train} baris non-test dan ${ml.n_test} baris test terkunci dengan ${ml.n_features} fitur. ` +
+      `Validasi: ${strategy}${folds ? ` (${folds} fold × ${repeats} repeat)` : ""}; model dipilih dari metrik CV ` +
+      `${metricLabel(primaryKey)} dan test hanya dievaluasi sekali untuk model terpilih. ` +
+      `Pemilihan algoritma dilakukan secara ${ml.algorithm_choice?.source === "ai" ? "oleh AI" : "deterministik oleh sistem"} dengan seed ${ml.validation?.random_state ?? 42}.`,
     );
     lines.push("");
     const ranking = Object.entries(ml.models || {}).slice(0, 6);
     if (ranking.length) {
-      lines.push("| Model | Metrik utama |");
-      lines.push("| --- | --- |");
+      lines.push(`| Model | CV ${metricLabel(primaryKey)} (mean ± std) | Test final |`);
+      lines.push("| --- | --- | --- |");
       for (const [name, metrics] of ranking) {
-        const key = ml.task === "classification" ? "accuracy" : "r2";
-        const value = metrics[key];
-        lines.push(`| ${name} | ${typeof value === "number" ? round(value, 3) : "-"} |`);
+        const cv = modelCvValue(metrics, primaryKey);
+        const testValue = num(metrics.test?.metrics?.[primaryKey]);
+        const cvText = cv.mean != null
+          ? `${round(cv.mean, 3)}${cv.std != null ? ` ± ${round(cv.std, 3)}` : ""}`
+          : "-";
+        lines.push(`| ${name} | ${cvText} | ${testValue != null ? round(testValue, 3) : "-"} |`);
       }
+      lines.push("");
+    }
+    const ci = ml.uncertainty?.bootstrap?.metrics?.[primaryKey] ?? ml.models[ml.best_model]?.test?.confidence_interval?.[primaryKey];
+    if (ci && ci.lower != null && ci.upper != null) {
+      const level = Math.round((ml.uncertainty?.confidence_level || 0.95) * 100);
+      lines.push(`Interval kepercayaan ${level}% bootstrap untuk ${metricLabel(primaryKey)}: [${round(ci.lower, 3)}, ${round(ci.upper, 3)}].`);
       lines.push("");
     }
     if (ml.model_card?.narrative) {
@@ -172,7 +292,8 @@ function buildDraft(detail: DatasetDetail, ml: MLResult | null, refinery: Refine
   lines.push("");
   lines.push(
     `Analisis dijalankan dengan tool deterministik Myth AI: profil data (${detail.rows} baris, ${detail.cols} kolom), ` +
-    `Auto-ML dengan pembagian data uji ${ml ? ml.test_size : 0.2}, Olah Data (pembersihan, tokenisasi/TF-IDF, feature importance), ` +
+    `Auto-ML dengan validasi ${ml?.validation?.strategy || "split"} dan proporsi data uji ${ml ? ml.test_size : 0.2}, ` +
+    "Olah Data (pembersihan, tokenisasi/TF-IDF, feature importance), diagnostik statistik, " +
     "serta verifikasi angka terhadap bukti hasil tool. Nilai yang ditampilkan dihitung langsung dari dataset yang diunggah.",
   );
   return lines.join("\n");
@@ -194,7 +315,17 @@ export default function DataLab() {
 
   const [ml, setMl] = useState<LatestML | null>(null);
   const [mlTarget, setMlTarget] = useState("");
-  const [mlTask, setMlTask] = useState("auto");
+  const [mlTask, setMlTask] = useState("");
+  const [mlStrategy, setMlStrategy] = useState("cv");
+  const [mlFolds, setMlFolds] = useState(5);
+  const [mlRepeats, setMlRepeats] = useState(1);
+  const [mlTimeColumn, setMlTimeColumn] = useState("");
+  const [mlHorizon, setMlHorizon] = useState(1);
+  const [mlClassOrder, setMlClassOrder] = useState("");
+  const [mlRec, setMlRec] = useState<MLRecommendation | null>(null);
+  const [mlRecLoading, setMlRecLoading] = useState(false);
+  const [mlRecError, setMlRecError] = useState("");
+  const mlTaskTouched = useRef(false);
   const [mlTestSize, setMlTestSize] = useState(0.2);
   const [mlUseAi, setMlUseAi] = useState(false);
   const [mlAlgos, setMlAlgos] = useState("");
@@ -272,6 +403,16 @@ export default function DataLab() {
     setCharts([]);
     setChartsError("");
     setMl(null);
+    setMlRec(null);
+    setMlRecError("");
+    setMlTask("");
+    setMlTimeColumn("");
+    setMlStrategy("cv");
+    setMlFolds(5);
+    setMlRepeats(1);
+    setMlHorizon(1);
+    setMlClassOrder("");
+    mlTaskTouched.current = false;
     setRefinery(null);
     setReports([]);
     setRefTarget("");
@@ -357,6 +498,40 @@ export default function DataLab() {
     void generateCharts(selectedId);
   }, [subtab, selectedId, generateCharts]);
 
+  useEffect(() => {
+    if (!selectedId || !mlTarget || !detail) {
+      setMlRec(null);
+      return;
+    }
+    let cancelled = false;
+    setMlRecLoading(true);
+    setMlRecError("");
+    api<MLRecommendation>(`/datasets/${selectedId}/automl/recommendation?target=${encodeURIComponent(mlTarget)}`)
+      .then((rec) => {
+        if (cancelled) return;
+        setMlRec(rec);
+        if (!mlTaskTouched.current) {
+          setMlTask(rec.recommended);
+          const firstTime = rec.time_columns?.[0];
+          if (firstTime) {
+            setMlTimeColumn((prev) => (prev && detail.columns.includes(prev) ? prev : firstTime));
+          }
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setMlRec(null);
+          setMlRecError(e instanceof Error ? e.message : "Gagal memuat rekomendasi jenis masalah");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setMlRecLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, mlTarget, detail]);
+
   const runAutoml = async () => {
     if (!selectedId || !detail) return;
     if (!mlTarget) {
@@ -367,8 +542,23 @@ export default function DataLab() {
     setMlError("");
     try {
       const algorithms = mlAlgos.trim() ? mlAlgos.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+      const classOrder = mlTask === "ordinal_classification" && mlClassOrder.trim()
+        ? mlClassOrder.split(",").map((s) => s.trim()).filter(Boolean)
+        : undefined;
+      const usesTime = mlTask === "time_series_forecast" || mlStrategy.startsWith("temporal");
       const result = await postJson<MLResult>(`/datasets/${selectedId}/automl`, {
-        target: mlTarget, task: mlTask, test_size: mlTestSize, random_state: 42, use_ai: mlUseAi, algorithms,
+        target: mlTarget,
+        task: mlTask || "auto",
+        test_size: mlTestSize,
+        random_state: 42,
+        use_ai: mlUseAi,
+        algorithms,
+        validation_strategy: mlTask === "time_series_forecast" ? "temporal" : mlStrategy,
+        cv_folds: mlFolds,
+        cv_repeats: mlTask === "time_series_forecast" ? 1 : mlRepeats,
+        time_column: usesTime ? (mlTimeColumn || undefined) : undefined,
+        forecast_horizon: mlHorizon,
+        class_order: classOrder,
       });
       setMl({ result, target: result.target, task: result.task, run_id: result.run_id_db, created_at: new Date().toISOString() });
       if (chartsForRef.current === selectedId) chartsForRef.current = "";
@@ -442,6 +632,30 @@ export default function DataLab() {
 
   const mlResult = ml?.result || null;
   const refResult = refinery?.result || null;
+  const mlPrimaryKey = mlResult
+    ? (mlResult.validation?.primary_metric || mlResult.cv?.primary_metric || primaryMetricForTask(mlResult.task))
+    : "";
+  const mlBestModelResult = mlResult ? mlResult.models[mlResult.best_model] : undefined;
+  const mlCvMean = mlResult
+    ? (num(mlResult.best_cv_metrics?.mean) ?? modelCvValue(mlBestModelResult || {}, mlPrimaryKey).mean)
+    : null;
+  const mlCvStd = mlResult
+    ? (num(mlResult.best_cv_metrics?.std) ?? modelCvValue(mlBestModelResult || {}, mlPrimaryKey).std)
+    : null;
+  const mlTestValue = mlResult ? num(mlResult.best_metrics[mlPrimaryKey]) : null;
+  const mlCI = mlResult
+    ? (mlResult.uncertainty?.bootstrap?.metrics?.[mlPrimaryKey]
+      ?? mlBestModelResult?.test?.confidence_interval?.[mlPrimaryKey])
+    : undefined;
+  const mlWarnings = mlResult
+    ? Array.from(new Set([
+      ...(mlResult.diagnostics?.data?.warnings || []),
+      ...(mlResult.diagnostics?.model?.warnings || []),
+    ]))
+    : [];
+  const mlHighlights = mlResult ? diagnosticHighlights(mlResult) : [];
+  const mlUsesTime = mlTask === "time_series_forecast" || mlStrategy.startsWith("temporal");
+  const mlForecast = mlTask === "time_series_forecast";
 
   return (
     <div className="space-y-4">
@@ -636,20 +850,55 @@ export default function DataLab() {
 
           {subtab === "automl" && (
             <div className="space-y-4">
-              <SectionCard title="Auto-ML" subtitle="Latih dan bandingkan model klasifikasi/regresi dengan metrik dan model card">
+              <SectionCard
+                title="Auto-ML"
+                subtitle="Validasi ilmiah: CV/stratified/temporal dengan test set terkunci, jenis masalah eksplisit, diagnostik statistik, dan confidence interval"
+              >
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <div>
                     <label className={LABEL} htmlFor="ml-target">Kolom target</label>
-                    <select id="ml-target" value={mlTarget} onChange={(e) => setMlTarget(e.target.value)} className={INPUT}>
+                    <select
+                      id="ml-target"
+                      value={mlTarget}
+                      onChange={(e) => {
+                        setMlTarget(e.target.value);
+                        mlTaskTouched.current = false;
+                        setMlTask("");
+                      }}
+                      className={INPUT}
+                    >
                       {detail.columns.map((c) => <option key={c} value={c}>{c}</option>)}
                     </select>
                   </div>
                   <div>
-                    <label className={LABEL} htmlFor="ml-task">Jenis tugas</label>
-                    <select id="ml-task" value={mlTask} onChange={(e) => setMlTask(e.target.value)} className={INPUT}>
-                      <option value="auto">Otomatis deteksi</option>
-                      <option value="classification">Klasifikasi</option>
-                      <option value="regression">Regresi</option>
+                    <label className={LABEL} htmlFor="ml-task">Jenis masalah (eksplisit)</label>
+                    <select
+                      id="ml-task"
+                      value={mlTask || "auto"}
+                      onChange={(e) => {
+                        mlTaskTouched.current = true;
+                        setMlTask(e.target.value);
+                      }}
+                      className={INPUT}
+                    >
+                      <option value="auto">Otomatis (pakai rekomendasi)</option>
+                      {Object.entries(TASK_LABELS).map(([value, label]) => (
+                        <option key={value} value={value}>{label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={LABEL} htmlFor="ml-strategy">Strategi validasi</label>
+                    <select
+                      id="ml-strategy"
+                      value={mlForecast ? "temporal" : mlStrategy}
+                      onChange={(e) => setMlStrategy(e.target.value)}
+                      disabled={mlForecast}
+                      className={INPUT}
+                    >
+                      <option value="cv">Cross-validation (default)</option>
+                      <option value="holdout">Holdout train/validasi/test</option>
+                      <option value="temporal">Temporal rolling-origin</option>
                     </select>
                   </div>
                   <div>
@@ -659,6 +908,56 @@ export default function DataLab() {
                       onChange={(e) => setMlTestSize(Number(e.target.value) || 0.2)} className={INPUT}
                     />
                   </div>
+                  {mlStrategy !== "holdout" && (
+                    <div>
+                      <label className={LABEL} htmlFor="ml-folds">Jumlah fold CV</label>
+                      <input
+                        id="ml-folds" type="number" min={2} max={20} step={1} value={mlFolds}
+                        onChange={(e) => setMlFolds(Number(e.target.value) || 5)} className={INPUT}
+                      />
+                    </div>
+                  )}
+                  {mlStrategy !== "holdout" && !mlForecast && (
+                    <div>
+                      <label className={LABEL} htmlFor="ml-repeats">Repeat CV</label>
+                      <input
+                        id="ml-repeats" type="number" min={1} max={10} step={1} value={mlRepeats}
+                        onChange={(e) => setMlRepeats(Number(e.target.value) || 1)} className={INPUT}
+                      />
+                    </div>
+                  )}
+                  {mlUsesTime && (
+                    <div>
+                      <label className={LABEL} htmlFor="ml-time">Kolom waktu</label>
+                      <select
+                        id="ml-time"
+                        value={mlTimeColumn}
+                        onChange={(e) => setMlTimeColumn(e.target.value)}
+                        className={INPUT}
+                      >
+                        <option value="">Otomatis deteksi</option>
+                        {detail.columns.map((c) => <option key={c} value={c}>{c}</option>)}
+                      </select>
+                    </div>
+                  )}
+                  {mlForecast && (
+                    <div>
+                      <label className={LABEL} htmlFor="ml-horizon">Horizon peramalan (langkah)</label>
+                      <input
+                        id="ml-horizon" type="number" min={1} max={100} step={1} value={mlHorizon}
+                        onChange={(e) => setMlHorizon(Number(e.target.value) || 1)} className={INPUT}
+                      />
+                    </div>
+                  )}
+                  {mlTask === "ordinal_classification" && (
+                    <div>
+                      <label className={LABEL} htmlFor="ml-order">Urutan kelas (opsional)</label>
+                      <input
+                        id="ml-order" value={mlClassOrder} onChange={(e) => setMlClassOrder(e.target.value)}
+                        placeholder="mis. rendah,sedang,tinggi (kosong = urut alami)" className={INPUT}
+                      />
+                    </div>
+                  )}
                   <div>
                     <label className={LABEL} htmlFor="ml-algos">Algoritma (opsional)</label>
                     <input
@@ -667,6 +966,29 @@ export default function DataLab() {
                     />
                   </div>
                 </div>
+                {mlRecLoading && <p className="mt-3 text-xs text-slate-500">Menyusun rekomendasi jenis masalah...</p>}
+                {mlRecError && <p className="mt-3 text-xs text-amber-300">{mlRecError}</p>}
+                {mlRec && !mlRecLoading && (
+                  <div className="mt-3 rounded-xl border border-cyan-500/20 bg-cyan-500/[0.06] p-3 text-xs leading-relaxed text-slate-300">
+                    <p>
+                      <span className="font-semibold text-cyan-200">
+                        Rekomendasi sistem: {mlRec.recommended_label || taskLabel(mlRec.recommended)}
+                      </span>
+                      {" — "}{mlRec.reason}
+                    </p>
+                    {mlRec.alternatives && mlRec.alternatives.length > 0 && (
+                      <p className="mt-1 text-slate-400">
+                        Alternatif yang dapat dipilih manual:{" "}
+                        {mlRec.alternatives.map((a) => `${a.label} (${a.reason})`).join(" · ")}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {mlForecast && (
+                  <p className="mt-2 text-xs text-slate-500">
+                    Peramalan time series selalu memakai rolling-origin temporal tanpa shuffle; purge gap mengikuti horizon agar target masa depan tidak bocor ke data latih.
+                  </p>
+                )}
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                   <label className="flex items-center gap-2 text-xs text-slate-300">
                     <input type="checkbox" checked={mlUseAi} onChange={(e) => setMlUseAi(e.target.checked)} className="h-4 w-4 accent-cyan-500" />
@@ -684,27 +1006,66 @@ export default function DataLab() {
                 <>
                   <SectionCard
                     title="Hasil Auto-ML"
-                    subtitle={`Target: ${mlResult.target} · ${mlResult.task === "classification" ? "Klasifikasi" : "Regresi"}${ml?.created_at ? ` · ${formatDate(ml.created_at)}` : ""}`}
+                    subtitle={`Target: ${mlResult.target} · ${mlResult.task_label || taskLabel(mlResult.task)}${ml?.created_at ? ` · ${formatDate(ml.created_at)}` : ""}`}
                   >
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                       <StatCard label="Model terbaik" value={<span className="text-base">{mlResult.best_model}</span>} />
-                      {mlResult.task === "classification" ? (
+                      <StatCard
+                        label="CV (mean ± std)"
+                        value={mlCvMean != null ? `${formatNumber(mlCvMean)}${mlCvStd != null ? ` ± ${formatNumber(mlCvStd)}` : ""}` : "-"}
+                        hint={`${metricLabel(mlPrimaryKey)} · ${mlResult.validation?.strategy || mlResult.cv?.strategy || "CV"}`}
+                      />
+                      <StatCard
+                        label={`Test ${metricLabel(mlPrimaryKey)}`}
+                        value={mlTestValue != null ? formatNumber(mlTestValue) : "-"}
+                        hint={mlCI && mlCI.lower != null && mlCI.upper != null
+                          ? `CI ${Math.round((mlResult.uncertainty?.confidence_level || 0.95) * 100)}%: [${formatNumber(mlCI.lower)}, ${formatNumber(mlCI.upper)}]`
+                          : "tanpa interval"}
+                      />
+                      {mlResult.task === "classification" && (
                         <>
                           <StatCard label="Akurasi" value={formatNumber(mlResult.best_metrics.accuracy)} />
-                          <StatCard label="F1-macro" value={formatNumber(mlResult.best_metrics.f1_macro)} />
                           <StatCard label="Presisi / Recall" value={`${formatNumber(mlResult.best_metrics.precision_macro, 3)} / ${formatNumber(mlResult.best_metrics.recall_macro, 3)}`} />
                         </>
-                      ) : (
+                      )}
+                      {mlResult.task === "ordinal_classification" && (
+                        <>
+                          <StatCard label="Akurasi" value={formatNumber(mlResult.best_metrics.accuracy)} />
+                          <StatCard label="MAE ordinal" value={formatNumber(mlResult.best_metrics.mae)} />
+                        </>
+                      )}
+                      {mlResult.task === "count_prediction" && (
+                        <>
+                          <StatCard label="MAE" value={formatNumber(mlResult.best_metrics.mae)} />
+                          <StatCard label="R²" value={formatNumber(mlResult.best_metrics.r2)} />
+                        </>
+                      )}
+                      {mlResult.task === "time_series_forecast" && (
                         <>
                           <StatCard label="R²" value={formatNumber(mlResult.best_metrics.r2)} />
-                          <StatCard label="RMSE" value={formatNumber(mlResult.best_metrics.rmse)} />
+                          <StatCard label="MAPE" value={mlResult.best_metrics.mape_pct != null ? `${formatNumber(mlResult.best_metrics.mape_pct, 2)}%` : "-"} />
+                        </>
+                      )}
+                      {mlResult.task === "regression" && (
+                        <>
                           <StatCard label="MAE" value={formatNumber(mlResult.best_metrics.mae)} />
+                          <StatCard label="RMSE" value={formatNumber(mlResult.best_metrics.rmse)} />
                         </>
                       )}
                     </div>
                     <p className="mt-3 text-xs text-slate-500">
-                      {mlResult.n_rows} baris valid · {mlResult.n_train} latih / {mlResult.n_test} uji · {mlResult.n_features} fitur
+                      {mlResult.n_rows} baris valid · {mlResult.n_train} non-test / {mlResult.n_test} uji · {mlResult.n_features} fitur
+                      {mlResult.validation && (
+                        <>
+                          {" "}· {mlResult.validation.strategy}
+                          {mlResult.validation.cv_folds_used ? ` (${mlResult.validation.cv_folds_used} fold × ${mlResult.validation.cv_repeats || 1} repeat)` : ""}
+                          {" "}· metrik seleksi {metricLabel(mlPrimaryKey)} · test terkunci
+                        </>
+                      )}
                     </p>
+                    {mlResult.validation?.selection && (
+                      <p className="mt-1 text-xs text-cyan-300/80">{mlResult.validation.selection}</p>
+                    )}
                     {mlResult.model_card && (
                       <div className="mt-4 rounded-2xl border border-white/[0.07] bg-black/25 p-4">
                         <h4 className="mb-2 text-sm font-semibold tracking-tight text-slate-50">Model card</h4>
@@ -716,6 +1077,9 @@ export default function DataLab() {
                         )}
                         <p className="mt-2 text-[11px] text-slate-500">
                           Reprodusibilitas: random_state {mlResult.model_card.reproducibility?.random_state}, test_size {mlResult.model_card.reproducibility?.test_size}
+                          {mlResult.model_card.reproducibility?.validation_strategy
+                            ? `, ${mlResult.model_card.reproducibility.validation_strategy} (${mlResult.model_card.reproducibility.cv_folds} fold × ${mlResult.model_card.reproducibility.cv_repeats} repeat)`
+                            : ""}
                         </p>
                       </div>
                     )}
@@ -728,42 +1092,30 @@ export default function DataLab() {
                   </SectionCard>
 
                   <div className="grid gap-4 lg:grid-cols-2">
-                    <SectionCard title="Perbandingan model">
+                    <SectionCard title="Perbandingan model" subtitle="Peringkat berdasarkan CV; test final hanya untuk model terpilih">
                       <div className="overflow-x-auto">
                         <table className="w-full min-w-[420px] text-left text-xs">
                           <thead className="text-slate-400">
                             <tr className="border-b border-slate-800">
                               <th className="py-2 pr-3 font-medium">Model</th>
-                              {mlResult.task === "classification" ? (
-                                <>
-                                  <th className="py-2 pr-3 font-medium">Akurasi</th>
-                                  <th className="py-2 pr-3 font-medium">F1-macro</th>
-                                </>
-                              ) : (
-                                <>
-                                  <th className="py-2 pr-3 font-medium">R²</th>
-                                  <th className="py-2 pr-3 font-medium">RMSE</th>
-                                </>
-                              )}
+                              <th className="py-2 pr-3 font-medium">CV {metricLabel(mlPrimaryKey)} (mean ± std)</th>
+                              <th className="py-2 pr-3 font-medium">Test final</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {Object.entries(mlResult.models).map(([name, metrics]) => (
-                              <tr key={name} className={`border-b border-slate-800/60 ${name === mlResult.best_model ? "text-cyan-200" : "text-slate-300"}`}>
-                                <td className="py-2 pr-3 font-medium">{name}</td>
-                                {mlResult.task === "classification" ? (
-                                  <>
-                                    <td className="py-2 pr-3">{formatNumber(metrics.accuracy)}</td>
-                                    <td className="py-2 pr-3">{formatNumber(metrics.f1_macro)}</td>
-                                  </>
-                                ) : (
-                                  <>
-                                    <td className="py-2 pr-3">{formatNumber(metrics.r2)}</td>
-                                    <td className="py-2 pr-3">{formatNumber(metrics.rmse)}</td>
-                                  </>
-                                )}
-                              </tr>
-                            ))}
+                            {Object.entries(mlResult.models).map(([name, metrics]) => {
+                              const cv = modelCvValue(metrics, mlPrimaryKey);
+                              const testValue = num(metrics.test?.metrics?.[mlPrimaryKey]);
+                              return (
+                                <tr key={name} className={`border-b border-slate-800/60 ${name === mlResult.best_model ? "text-cyan-200" : "text-slate-300"}`}>
+                                  <td className="py-2 pr-3 font-medium">{name}</td>
+                                  <td className="py-2 pr-3">
+                                    {cv.mean != null ? `${formatNumber(cv.mean)}${cv.std != null ? ` ± ${formatNumber(cv.std)}` : ""}` : "-"}
+                                  </td>
+                                  <td className="py-2 pr-3">{testValue != null ? formatNumber(testValue) : "-"}</td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -794,8 +1146,61 @@ export default function DataLab() {
                     </SectionCard>
                   </div>
 
+                  <SectionCard
+                    title="Diagnostik statistik & ketidakpastian"
+                    subtitle="Distribusi, outlier, multikolinearitas, asumsi residual, kalibrasi, dan interval kepercayaan"
+                  >
+                    {mlWarnings.length > 0 ? (
+                      <ul className="space-y-1.5 text-xs text-amber-200">
+                        {mlWarnings.map((w, i) => <li key={i} className="flex gap-2"><span aria-hidden>•</span><span>{w}</span></li>)}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-slate-500">Tidak ada peringatan diagnostik utama yang dilaporkan.</p>
+                    )}
+                    {mlHighlights.length > 0 && (
+                      <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                        {mlHighlights.map((item) => (
+                          <div key={item.label} className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2">
+                            <p className="text-[11px] uppercase tracking-wide text-slate-500">{item.label}</p>
+                            <p className="mt-0.5 text-xs text-slate-200">{item.value}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {(mlResult.diagnostics?.model?.per_class?.length || 0) > 0 && (
+                      <div className="mt-4 overflow-x-auto">
+                        <p className="mb-2 text-xs font-semibold text-slate-300">Metrik per kelas (data uji)</p>
+                        <table className="w-full min-w-[380px] text-left text-xs">
+                          <thead className="text-slate-400">
+                            <tr className="border-b border-slate-800">
+                              <th className="py-2 pr-3 font-medium">Kelas</th>
+                              <th className="py-2 pr-3 font-medium">Presisi</th>
+                              <th className="py-2 pr-3 font-medium">Recall</th>
+                              <th className="py-2 pr-3 font-medium">F1</th>
+                              <th className="py-2 font-medium">Support</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(mlResult.diagnostics?.model?.per_class || []).slice(0, 20).map((row) => (
+                              <tr key={row.class} className="border-b border-slate-800/60 text-slate-300">
+                                <td className="py-2 pr-3 font-medium text-slate-100">{row.class}</td>
+                                <td className="py-2 pr-3">{formatNumber(row.precision)}</td>
+                                <td className="py-2 pr-3">{formatNumber(row.recall)}</td>
+                                <td className="py-2 pr-3">{formatNumber(row.f1)}</td>
+                                <td className="py-2">{formatNumber(row.support)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                    {mlResult.uncertainty?.note && (
+                      <p className="mt-3 text-[11px] text-slate-500">{mlResult.uncertainty.note}</p>
+                    )}
+                  </SectionCard>
+
                   {mlResult.charts?.length > 0 && (
-                    <SectionCard title="Grafik hasil model">
+                    <SectionCard title="Grafik hasil model & diagnostik">
                       <div className="grid gap-4 sm:grid-cols-2">
                         {mlResult.charts.map((chart, i) => (
                           <figure key={`${chart.path}-${i}`} className="overflow-hidden rounded-xl border border-slate-800 bg-white">

@@ -716,7 +716,7 @@
     "type": "function",
     "function": {
       "name": "automl_train",
-      "description": "Latih model Auto-ML pada dataset untuk target tertentu (klasifikasi/regresi) dan kembalikan metrik, feature importance, model card.",
+      "description": "Latih model Auto-ML dengan validasi ilmiah: jenis masalah eksplisit (klasifikasi, regresi, klasifikasi ordinal, prediksi count, peramalan time series), CV/stratified/temporal rolling-origin dengan test set terkunci, diagnostik statistik, confidence interval, feature importance, dan model card.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -736,11 +736,42 @@
             "enum": [
               "auto",
               "classification",
-              "regression"
+              "regression",
+              "ordinal_classification",
+              "count_prediction",
+              "time_series_forecast"
             ]
           },
           "use_ai": {
             "type": "boolean"
+          },
+          "validation_strategy": {
+            "type": "string",
+            "enum": [
+              "cv",
+              "holdout",
+              "temporal",
+              "temporal_holdout"
+            ]
+          },
+          "cv_folds": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 20
+          },
+          "cv_repeats": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "time_column": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "forecast_horizon": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
           }
         },
         "required": [
