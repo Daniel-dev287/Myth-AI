@@ -23,54 +23,13 @@ services:
     mem_limit: 512m
     cpus: "1.0"
 
-  ollama:
-    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
-    container_name: myth_ollama
-    environment:
-      - OLLAMA_FLASH_ATTENTION=1
-      - OLLAMA_KV_CACHE_TYPE=q8_0
-      - OLLAMA_NUM_PARALLEL=1
-      - OLLAMA_MAX_LOADED_MODELS=1
-    ports:
-      - "127.0.0.1:${OLLAMA_HOST_PORT:-11435}:11434"
-    volumes:
-      - myth_ollama_data:/root/.ollama
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 10s
-      timeout: 5s
-      retries: 30
-    restart: unless-stopped
-
-  ollama-setup:
-    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
-    container_name: myth_ollama_setup
-    depends_on:
-      ollama:
-        condition: service_healthy
-    environment:
-      OLLAMA_HOST: http://ollama:11434
-      MODEL_NAME: ${MODEL_NAME:-qwen3.5:4b}
-      EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
-    entrypoint: ["/bin/sh", "-c", "ollama pull \"$$MODEL_NAME\" && ollama pull \"$$EMBED_MODEL\""]
-    restart: "no"
-
   api:
     build: ./apps/api
     container_name: myth_api
     depends_on:
       mysql:
         condition: service_healthy
-      ollama-setup:
-        condition: service_completed_successfully
-    # Host network dipakai agar container bisa mengakses Ollama, MySQL, dan 9Router di localhost host
+    # Host network dipakai agar container bisa mengakses 9Router dan MySQL di localhost host
     # (firewall host di laptop ini memblokir koneksi container bridge -> host).
     network_mode: host
     command: ["uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000"]
@@ -86,12 +45,11 @@ services:
       DB_PASS: ${DB_PASS:?Set DB_PASS di .env}
       DB_NAME: ${DB_NAME:-myth_ai}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
-      OLLAMA_HOST: http://127.0.0.1:${OLLAMA_HOST_PORT:-11435}
-      OLLAMA_TIMEOUT: ${OLLAMA_TIMEOUT:-120}
-      MODEL_NAME: ${MODEL_NAME:-qwen3.5:4b}
-      EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
       NINE_ROUTER_BASE_URL: ${NINE_ROUTER_BASE_URL_DOCKER:-http://127.0.0.1:20128/v1}
       NINE_ROUTER_API_KEY: ${NINE_ROUTER_API_KEY:-}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-120}
+      DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-9router}
+      DEFAULT_MODEL: ${DEFAULT_MODEL:-}
       DATALAB_AI_MODEL: ${DATALAB_AI_MODEL:-oc/deepseek-v4.1-flash-free}
       JOURNALS_DIR: /app/journals
       WORKPLACE_DIR: /app/workspace
@@ -151,4 +109,3 @@ services:
 
 volumes:
   myth_mysql_data:
-  myth_ollama_data:

@@ -8,10 +8,9 @@ from config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
-PROVIDER_OLLAMA = "ollama"
 PROVIDER_9ROUTER = "9router"
 PROVIDER_OPENROUTER = "openrouter"
-PROVIDERS = (PROVIDER_OLLAMA, PROVIDER_9ROUTER, PROVIDER_OPENROUTER)
+PROVIDERS = (PROVIDER_9ROUTER, PROVIDER_OPENROUTER)
 
 
 def _normalize_tool_calls(calls: Any) -> List[Dict[str, Any]]:
@@ -51,81 +50,11 @@ class BaseProvider:
         messages: List[Dict[str, Any]],
         tools: Optional[List[Dict[str, Any]]] = None,
         options: Optional[Dict[str, Any]] = None,
-        keep_alive: Any = None,
     ) -> Dict[str, Any]:
         raise NotImplementedError
 
     def list_models(self) -> List[str]:
         raise NotImplementedError
-
-
-class OllamaProvider(BaseProvider):
-    name = PROVIDER_OLLAMA
-
-    def __init__(self, settings: Optional[Settings] = None):
-        self.settings = settings or get_settings()
-
-    def _client(self):
-        import ollama
-
-        return ollama.Client(host=self.settings.ollama_host, timeout=self.settings.ollama_timeout)
-
-    def list_models(self) -> List[str]:
-        try:
-            client = self._client()
-            res = client.list()
-            models = res.get("models", []) if isinstance(res, dict) else getattr(res, "models", []) or []
-            names = []
-            for item in models:
-                name = item.get("model") or item.get("name") if isinstance(item, dict) else getattr(item, "model", None) or getattr(item, "name", None)
-                if name:
-                    names.append(str(name))
-            return sorted(set(names))
-        except Exception as exc:
-            logger.warning("Gagal mengambil daftar model Ollama: %s", exc)
-            return []
-
-    def chat(
-        self,
-        model: str,
-        messages: List[Dict[str, Any]],
-        tools: Optional[List[Dict[str, Any]]] = None,
-        options: Optional[Dict[str, Any]] = None,
-        keep_alive: Any = None,
-    ) -> Dict[str, Any]:
-        client = self._client()
-        try:
-            kwargs: Dict[str, Any] = {"model": model, "messages": messages}
-            if tools:
-                kwargs["tools"] = tools
-            if options:
-                kwargs["options"] = options
-            if keep_alive is not None:
-                kwargs["keep_alive"] = keep_alive
-            response = client.chat(**kwargs)
-            raw = response.get("message") if isinstance(response, dict) else getattr(response, "message", response)
-            if isinstance(raw, dict):
-                data = raw
-            else:
-                data = {
-                    "role": getattr(raw, "role", "assistant"),
-                    "content": getattr(raw, "content", "") or "",
-                    "tool_calls": getattr(raw, "tool_calls", None) or [],
-                }
-            return {
-                "message": {
-                    "role": "assistant",
-                    "content": data.get("content") or "",
-                    "tool_calls": _normalize_tool_calls(data.get("tool_calls")),
-                }
-            }
-        finally:
-            close = getattr(client, "close", None)
-            if callable(close):
-                try:
-                    close()
-                except Exception:
-                    pass
 
 
 class OpenAICompatProvider(BaseProvider):
@@ -141,7 +70,7 @@ class OpenAICompatProvider(BaseProvider):
         return OpenAI(
             base_url=self.base_url,
             api_key=self.api_key or "not-needed",
-            timeout=timeout if timeout is not None else self.settings.ollama_timeout,
+            timeout=timeout if timeout is not None else self.settings.llm_timeout,
             max_retries=0,
         )
 
@@ -150,7 +79,7 @@ class OpenAICompatProvider(BaseProvider):
             return []
         try:
             # Daftar model harus cepat; jangan sampai UI menunggu 120 dtk bila provider sedang mati.
-            client = self._client(timeout=min(float(self.settings.ollama_timeout), 8.0))
+            client = self._client(timeout=min(float(self.settings.llm_timeout), 8.0))
             res = client.models.list()
             return sorted({str(m.id) for m in (res.data or []) if getattr(m, "id", None)})
         except Exception as exc:
@@ -195,7 +124,6 @@ class OpenAICompatProvider(BaseProvider):
         messages: List[Dict[str, Any]],
         tools: Optional[List[Dict[str, Any]]] = None,
         options: Optional[Dict[str, Any]] = None,
-        keep_alive: Any = None,
     ) -> Dict[str, Any]:
         from openai import BadRequestError
 
@@ -264,9 +192,7 @@ class OpenAICompatProvider(BaseProvider):
 
 def get_provider(name: str, settings: Optional[Settings] = None) -> BaseProvider:
     settings = settings or get_settings()
-    provider = (name or settings.default_provider or PROVIDER_OLLAMA).strip().lower()
-    if provider == PROVIDER_OLLAMA:
-        return OllamaProvider(settings)
+    provider = (name or settings.default_provider or PROVIDER_9ROUTER).strip().lower()
     if provider == PROVIDER_9ROUTER:
         return OpenAICompatProvider(PROVIDER_9ROUTER, settings.nine_router_base_url, settings.nine_router_api_key, settings)
     if provider == PROVIDER_OPENROUTER:

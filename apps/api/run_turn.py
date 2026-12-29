@@ -5,11 +5,10 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
-import ollama
-
 from config import get_settings
 from db_tools import set_current_conversation_id
 from file_tools import SandboxError, resolve_sandbox_path
+from providers import get_provider
 from schemas import TaskState, ToolResult, TurnResult
 from tool_executor import ToolRegistry
 from utils import trim_messages, wrap_untrusted_content
@@ -256,13 +255,10 @@ def _msg_to_dict(msg: Any) -> Dict[str, Any]:
 
 
 def _make_client(settings):
-    try:
-        return ollama.Client(host=settings.ollama_host, timeout=settings.ollama_timeout)
-    except TypeError:
-        return ollama.Client(host=settings.ollama_host)
+    return get_provider(settings.default_provider or "9router", settings)
 
 
-def _classify_ollama_error(exc: Exception) -> str:
+def _classify_llm_error(exc: Exception) -> str:
     text = str(exc).lower()
     status = getattr(exc, "status_code", None)
     if status == 404 or "not found" in text:
@@ -829,28 +825,25 @@ def run_turn(
                 pending_nudge = None
 
             options = {
-                "num_ctx": settings.num_ctx,
                 "num_predict": settings.num_predict,
                 "temperature": settings.temperature,
             }
-            if getattr(settings, "num_gpu", 0) > 0:
-                options["num_gpu"] = settings.num_gpu
 
             selected_tool_names = _select_tool_names(user_input, messages, used_tool_names)
+            provider_name = getattr(client, "name", None) or "9router"
             try:
                 response = client.chat(
                     model=settings.model_name,
                     messages=messages_for_model,
                     tools=registry.get_tools_schema(selected_tool_names),
-                    keep_alive="5m",
                     options=options,
                 )
             except Exception as exc:
-                err_type = _classify_ollama_error(exc)
-                logger.exception("Error Ollama: %s", exc)
+                err_type = _classify_llm_error(exc)
+                logger.exception("Error model (%s): %s", provider_name, exc)
                 task.set_status("failed")
-                task.add_error(None, "ollama", err_type, str(exc))
-                final_content = f"Gagal memanggil model Ollama ({err_type})."
+                task.add_error(None, provider_name, err_type, str(exc))
+                final_content = f"Gagal memanggil model ({err_type})."
                 return TurnResult(task=task, final_content=final_content, events=events)
 
             raw_msg = response.get("message") if isinstance(response, dict) else getattr(response, "message", response)
@@ -1274,7 +1267,7 @@ def run_turn(
                 return TurnResult(task=task, final_content=final_content, events=events)
 
             task.set_status("failed")
-            task.add_error(None, "ollama", "generation_error", "Model mengembalikan respons kosong.")
+            task.add_error(None, getattr(client, "name", None) or "9router", "generation_error", "Model mengembalikan respons kosong.")
             final_content = "Model mengembalikan respons kosong; tugas tidak selesai."
             return TurnResult(task=task, final_content=final_content, events=events)
 

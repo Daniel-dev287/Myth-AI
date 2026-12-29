@@ -19,7 +19,7 @@ class TestDeploymentConfig(unittest.TestCase):
                 if "type" in prop:
                     self.assertIsInstance(
                         prop["type"], str,
-                        f"{name}.{prop_name}.type harus string tunggal (kompatibel ollama client)",
+                        f"{name}.{prop_name}.type harus string tunggal (kompatibel provider OpenAI-compatible)",
                     )
 
     def test_no_verify_false_in_web_tools(self):
@@ -52,6 +52,16 @@ class TestDeploymentConfig(unittest.TestCase):
         self.assertIn("SESSION_SECRET: ${SESSION_SECRET:?", compose)
         self.assertIn("INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?", compose)
         self.assertIn("APP_PASSWORD: ${APP_PASSWORD:?", compose)
+
+    def test_ollama_removed_from_stack_and_config(self):
+        compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertNotIn("ollama/ollama", compose)
+        self.assertNotIn("OLLAMA_HOST", compose)
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        self.assertNotIn("OLLAMA_HOST", example)
+        self.assertNotIn("qwen3.5:4b", example)
+        req = (API / "requirements.txt").read_text(encoding="utf-8")
+        self.assertNotIn("ollama==", req)
 
     def test_requirements_has_xlrd_and_pinned(self):
         req = (API / "requirements.txt").read_text(encoding="utf-8").splitlines()

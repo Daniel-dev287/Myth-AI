@@ -20,7 +20,7 @@ def _clear_settings_cache() -> None:
 def test_internal_token_protects_api_but_not_health(monkeypatch):
     monkeypatch.setenv("INTERNAL_API_TOKEN", "token-uji-phase1")
     _clear_settings_cache()
-    monkeypatch.setattr(main, "list_all_models", lambda: [{"provider": "ollama", "id": "qwen3.5:4b"}])
+    monkeypatch.setattr(main, "list_all_models", lambda: [{"provider": "9router", "id": "oc/deepseek-v4.1-flash-free"}])
     client = TestClient(main.app)
     try:
         assert client.get("/models").status_code == 401
@@ -68,7 +68,7 @@ def test_upload_validates_magic_not_only_extension(tmp_env, monkeypatch):
 
 def test_json_body_size_limit(tmp_env):
     client = TestClient(main.app)
-    res = client.post("/chat", json={"message": "x" * (3 * 1024 * 1024), "provider": "ollama", "model": "qwen3.5:4b"})
+    res = client.post("/chat", json={"message": "x" * (3 * 1024 * 1024), "provider": "9router", "model": "oc/deepseek-v4.1-flash-free"})
     assert res.status_code == 413, res.text
     _clear_settings_cache()
 

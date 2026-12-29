@@ -73,7 +73,7 @@ export type JournalSearchResult = {
   snippet: string; score: number; semantic: number; keyword: number; citation: string;
 };
 export type HealthInfo = {
-  status: string; db: boolean; ollama_host: string; providers: string[]; journals: number;
+  status: string; db: boolean; providers: string[]; journals: number;
   model_defaults: { provider: string; model: string };
 };
 export type AppSettings = { default_provider: string; default_model: string; chart_theme: string };
@@ -147,7 +147,7 @@ export function formatNumber(value: number | string | null | undefined, digits =
 }
 
 export function providerLabel(provider: string): string {
-  const map: Record<string, string> = { ollama: "Ollama (lokal)", "9router": "9Router", openrouter: "OpenRouter" };
+  const map: Record<string, string> = { "9router": "9Router", openrouter: "OpenRouter" };
   return map[provider] || provider;
 }
 

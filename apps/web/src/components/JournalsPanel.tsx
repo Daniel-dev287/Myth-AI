@@ -185,7 +185,7 @@ export default function JournalsPanel() {
               </button>
             </div>
             <p className="text-[11px] text-slate-500">
-              Pustaka saat ini berisi {docs.length} jurnal. Pencarian memakai embedding Ollama (nomic-embed-text) dan fallback JSON bila ChromaDB tidak tersedia.
+              Pustaka saat ini berisi {docs.length} jurnal. Pencarian memakai embedding leksikal lokal dan fallback JSON bila ChromaDB tidak tersedia.
             </p>
           </div>
         </SectionCard>

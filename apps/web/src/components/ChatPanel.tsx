@@ -63,7 +63,7 @@ export default function ChatPanel() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [provider, setProvider] = useState("ollama");
+  const [provider, setProvider] = useState("9router");
   const [model, setModel] = useState("");
   const [datasetId, setDatasetId] = useState("");
   const [input, setInput] = useState("");
@@ -104,7 +104,7 @@ export default function ChatPanel() {
       selectModel(byProvider.provider, byProvider.id);
       return;
     }
-    const first = pool.find((m) => m.provider === "ollama") || pool[0];
+    const first = pool.find((m) => m.provider === "9router") || pool[0];
     selectModel(first.provider, first.id);
   }, [selectModel]);
 
@@ -126,7 +126,7 @@ export default function ChatPanel() {
     setLoadingModels(true);
     try {
       const data = await api<{ models: ProviderModel[] }>("/models");
-      const visible = data.models.filter((m) => m.provider !== "openrouter");
+      const visible = data.models.filter((m) => m.provider !== "openrouter" && m.provider !== "ollama");
       setModels(visible);
       if (announce) {
         const exists = visible.some((m) => m.provider === provider && m.id === model);
@@ -150,7 +150,7 @@ export default function ChatPanel() {
           api<{ settings: AppSettings }>("/settings"),
         ]);
         if (cancelled) return;
-        const visibleModels = modelRes.models.filter((m) => m.provider !== "openrouter");
+        const visibleModels = modelRes.models.filter((m) => m.provider !== "openrouter" && m.provider !== "ollama");
         setModels(visibleModels);
         setDatasets(datasetRes.datasets);
         setConversations(convRes.conversations);
@@ -442,7 +442,7 @@ export default function ChatPanel() {
               <div>
                 <h2 className="text-[22px] font-semibold tracking-tight text-white sm:text-2xl">Ada yang bisa dianalisis?</h2>
                 <p className="mx-auto mt-2 max-w-md text-[13px] leading-relaxed text-slate-400">
-                  Pilih model (Ollama lokal, 9Router, atau OpenRouter) dan opsional dataset aktif.
+                  Pilih model 9Router yang tersedia dan opsional dataset aktif.
                   Tool analisis data, RAG jurnal, memori, web aman, dan sandbox dipanggil otomatis sesuai kebutuhan.
                 </p>
               </div>

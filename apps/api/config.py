@@ -51,12 +51,9 @@ class Settings:
     workplace_dir: Path
     system_prompt_path: Path
     tools_schema_path: Path
-    num_ctx: int
     num_predict: int
-    num_gpu: int
     temperature: float
-    ollama_host: str
-    ollama_timeout: float
+    llm_timeout: float
 
     db_host: str
     db_port: int
@@ -99,7 +96,6 @@ class Settings:
     # RAG / Second Brain (ChromaDB)
     rag_chunk_chars: int
     rag_chunk_overlap: int
-    embed_model: str
     embed_dim: int
 
     nine_router_base_url: str = "http://localhost:20128/v1"
@@ -113,7 +109,7 @@ class Settings:
 
     journals_dir: Path = PROJECT_ROOT / "journals"
     journal_collection: str = "journal_chunks"
-    default_provider: str = ""
+    default_provider: str = "9router"
     default_model: str = ""
 
 
@@ -128,16 +124,13 @@ def get_settings() -> Settings:
         raise ValueError("WEB_ALLOWED_PORTS tidak boleh kosong")
 
     return Settings(
-        model_name=_env_str("MODEL_NAME", "qwen3.5:4b"),
+        model_name=_env_str("MODEL_NAME", ""),
         workplace_dir=_resolve_path(os.environ.get("WORKPLACE_DIR", ""), "workplace"),
         system_prompt_path=_resolve_path(os.environ.get("SYSTEM_PROMPT_PATH", ""), "system_prompt.txt"),
         tools_schema_path=_resolve_path(os.environ.get("TOOLS_SCHEMA_PATH", ""), "tools_schema.json"),
-        num_ctx=_env_int("NUM_CTX", 4096, 512, 131072),
         num_predict=_env_int("NUM_PREDICT", 2048, 64, 32768),
-        num_gpu=_env_int("NUM_GPU", 99, 0, 999),
         temperature=_env_float("TEMPERATURE", 0.6, 0.0, 2.0),
-        ollama_host=_env_str("OLLAMA_HOST", "http://localhost:11434"),
-        ollama_timeout=_env_float("OLLAMA_TIMEOUT", 120.0, 1.0, 3600.0),
+        llm_timeout=_env_float("LLM_TIMEOUT", 120.0, 1.0, 3600.0),
 
         db_host=_env_str("DB_HOST", "localhost"),
         db_port=_env_int("DB_PORT", 3306, 1, 65535),
@@ -179,7 +172,6 @@ def get_settings() -> Settings:
 
         rag_chunk_chars=_env_int("RAG_CHUNK_CHARS", 800, 200, 4000),
         rag_chunk_overlap=_env_int("RAG_CHUNK_OVERLAP", 100, 0, 1000),
-        embed_model=_env_str("EMBED_MODEL", "nomic-embed-text"),
         embed_dim=_env_int("EMBED_DIM", 768, 64, 4096),
         nine_router_base_url=_env_str("NINE_ROUTER_BASE_URL", "http://localhost:20128/v1").rstrip("/"),
         nine_router_api_key=_env_str("NINE_ROUTER_API_KEY", os.environ.get("API_KEY", "")),
@@ -192,7 +184,7 @@ def get_settings() -> Settings:
 
         journals_dir=_resolve_path(os.environ.get("JOURNALS_DIR", ""), "journals"),
         journal_collection=_env_str("JOURNAL_COLLECTION", "journal_chunks"),
-        default_provider=_env_str("DEFAULT_PROVIDER", ""),
+        default_provider=_env_str("DEFAULT_PROVIDER", "9router"),
         default_model=_env_str("DEFAULT_MODEL", ""),
     )
 

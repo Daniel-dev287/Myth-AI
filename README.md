@@ -2,7 +2,7 @@
 
 Gabungan **Second Brain** (AI agent lokal: RAG jurnal, memori, riwayat, web aman, tool deterministik) dan **Data Lab** (AI Data Analyst: profil data, grafik, Auto-ML, Olah Data, laporan DOCX/PDF) dalam satu web app lokal-first.
 
-Stack: **Next.js (React + Node.js)** + **Python FastAPI** + **MySQL 8** + **ChromaDB**, dengan provider LLM setara: **Ollama lokal** dan **9Router**. Provider OpenRouter masih ada di kode backend (opsional) tetapi tidak ditampilkan di UI.
+Stack: **Next.js (React + Node.js)** + **Python FastAPI** + **MySQL 8** + **ChromaDB**, dengan provider LLM **9Router** (default di UI). Provider OpenRouter masih ada di kode backend (opsional) tetapi tidak ditampilkan di UI. Ollama sudah dihapus seluruhnya; RAG jurnal memakai embedding leksikal lokal bawaan.
 
 ## Struktur
 
@@ -13,14 +13,14 @@ myth-ai/
 │   │   ├── main.py          # REST API (health, models, datasets, chat, RAG, reports)
 │   │   ├── run_turn.py      # Orchestrator (guardrail, dynamic tool, konteks memori/RAG)
 │   │   ├── tool_executor.py # ToolRegistry + validasi JSON Schema + timeout
-│   │   ├── providers.py     # Ollama, 9Router, OpenRouter
+│   │   ├── providers.py     # 9Router, OpenRouter
 │   │   ├── journal_rag.py   # RAG jurnal per halaman + sitasi + hybrid retrieval
 │   │   ├── myth_store.py    # Persistensi MySQL (datasets, ML, refinery, reports, jurnal)
 │   │   ├── analysis_tools.py, web_tools.py, file_tools.py, ...
 │   │   └── datalab/         # Modul Data Lab (data_utils, charts, automl, refinery, report, sandbox)
 │   └── web/                 # Next.js (React + Node.js)
 ├── packages/contracts/      # Ruang skema kontrak API bersama
-├── docker-compose.yml       # mysql, ollama, api, web
+├── docker-compose.yml       # mysql, api, web
 ├── .env.example
 └── README.md
 ```
@@ -32,7 +32,7 @@ myth-ai/
 - **Fase 2 (selesai)**: layanan API lengkap — grafik otomatis, Auto-ML + model card, Olah Data/Refinery, sandbox Python, laporan DOCX/PDF/MD dengan verifikasi angka, CRUD percakapan + persistensi riwayat chat, penyajian artefak aman.
 - **Fase 3 (selesai)**: UI React lengkap (Myth Chat, Data Lab, Second Brain/Jurnal, Laporan, Pengaturan) dengan proxy BFF `/api/*` → FastAPI, dark mode, dan layout responsif mobile.
 - **Penyempurnaan (selesai)**: rename percakapan, pratinjau Markdown laporan, deep link tab/subtab Data Lab, kontrak OpenAPI, skrip backup/restore, smoke test UI, OpenRouter disembunyikan dari UI.
-- **Docker full stack (selesai & terverifikasi)**: `mysql`, `ollama` (GPU), `ollama-setup`, `api`, `web` berjalan end-to-end; chat, sandbox Python, laporan PDF/DOCX, upload dataset, backup, dan smoke test UI lulus di Docker.
+- **Docker full stack (selesai & terverifikasi)**: `mysql`, `api`, `web` berjalan end-to-end dengan 9Router di host; chat, sandbox Python, laporan PDF/DOCX, upload dataset, backup, dan smoke test UI lulus di Docker. Service Ollama dihapus untuk menghemat RAM/VRAM/disk.
 - **Tahap 1 reliability & security (selesai)**: login password admin + session cookie, token internal web→API, rate limit per IP, upload streaming dengan batas ukuran, validasi magic number, dan timeout tool berbasis proses yang benar-benar menghentikan worker.
 - **Fase berikutnya**: Tahap 2 metodologi analisis data (validation/test split, cross-validation, temporal split, diagnostics), lalu Research Intelligence dan refactor arsitektur.
 
@@ -40,7 +40,7 @@ myth-ai/
 
 Buka `http://<IP-laptop>:3000`. Semua panggilan browser memakai `/api/...` yang diproksikan server Next.js ke FastAPI (`API_INTERNAL_URL`, default `http://127.0.0.1:8000`) sehingga API tidak perlu diekspos ke LAN.
 
-- **Myth Chat** — pilih model setara (Ollama/9Router), dataset aktif opsional, riwayat percakapan tersimpan di MySQL (bisa diganti judul & dihapus), tampilan tool call, artefak, sitasi jurnal, dan badge verifikasi angka.
+- **Myth Chat** — pilih model 9Router, dataset aktif opsional, riwayat percakapan tersimpan di MySQL (bisa diganti judul & dihapus), tampilan tool call, artefak, sitasi jurnal, dan badge verifikasi angka.
 - **Data Lab** — unggah/pilih dataset, profil & kualitas data, grafik otomatis, Auto-ML (metrik, perbandingan model, feature importance, model card), Olah Data (pembersihan, CSV bersih, tokenisasi/TF-IDF, insight), sandbox Python, dan pembuat laporan (draf otomatis, mode Tulis/Pratinjau Markdown, unduh PDF/DOCX/MD). Deep link: `?tab=datalab&sub=automl|refinery|grafik|sandbox|laporan|ringkasan`.
 - **Second Brain** — unggah jurnal PDF/DOCX/TXT/MD, pencarian semantik + kata kunci dengan sitasi halaman, hapus dokumen.
 - **Laporan** — daftar semua laporan, filter dataset, pratinjau markdown + grafik, verifikasi angka, unduh, hapus.
@@ -48,7 +48,7 @@ Buka `http://<IP-laptop>:3000`. Semua panggilan browser memakai `/api/...` yang 
 
 ### Akses dari HP
 
-HP hanya berperan sebagai browser; seluruh AI (Ollama/9Router), API, MySQL, dan ChromaDB berjalan di laptop. **Jika laptop mati atau offline, Myth AI tidak dapat diakses dari HP.** Untuk akses 24 jam tanpa laptop menyala, aplikasi perlu dipindah ke server yang selalu menyala (VPS/mini PC) dan model memakai API cloud atau mesin GPU sendiri.
+HP hanya berperan sebagai browser; 9Router, API, MySQL, dan ChromaDB berjalan di laptop. **Jika laptop mati atau offline, Myth AI tidak dapat diakses dari HP.** Untuk akses 24 jam tanpa laptop menyala, aplikasi perlu dipindah ke server yang selalu menyala (VPS/mini PC) dan model memakai API cloud atau mesin GPU sendiri.
 
 Jika laptop memakai UFW (default policy DROP), buka hanya port web untuk subnet WiFi lokal:
 
@@ -57,7 +57,7 @@ sudo ufw allow from 192.168.1.0/24 to any port 3000 proto tcp comment 'Myth AI L
 sudo ufw status | grep 3000
 ```
 
-Port API (8000), MySQL (3307), dan Ollama (11435) tetap hanya listen di `127.0.0.1`, jadi tidak ikut terekspos ke LAN. Jika HP dan laptop tidak berada di subnet yang sama, ganti `192.168.1.0/24` dengan IP HP (misal `192.168.1.25`), dan pastikan router tidak mengaktifkan AP/client isolation.
+Port API (8000), MySQL (3307), dan 9Router (20128) tetap hanya listen di `127.0.0.1`, jadi tidak ikut terekspos ke LAN. Jika HP dan laptop tidak berada di subnet yang sama, ganti `192.168.1.0/24` dengan IP HP (misal `192.168.1.25`), dan pastikan router tidak mengaktifkan AP/client isolation.
 
 ### Autentikasi & keamanan LAN
 
@@ -77,10 +77,9 @@ Catatan: pada LAN saat ini koneksi masih `http://`, sehingga cookie tidak memaka
 Salin `.env.example` menjadi `.env` di root (untuk Docker Compose) dan `apps/api/.env` (untuk pengembangan lokal). Nilai penting:
 
 - `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_NAME` — MySQL.
-- `OLLAMA_HOST` — default `http://localhost:11434` (lokal) atau `http://host.docker.internal:11434`.
 - `NINE_ROUTER_BASE_URL`, `NINE_ROUTER_API_KEY` — default `http://localhost:20128/v1`.
 - `OPENROUTER_BASE_URL`, `OPENROUTER_API_KEY` — opsional, tidak dipakai UI saat ini (disembunyikan).
-- `DEFAULT_PROVIDER`, `DEFAULT_MODEL` — kosong = user memilih model setara di UI/request.
+- `DEFAULT_PROVIDER`, `DEFAULT_MODEL` — default `9router`; `DEFAULT_MODEL` kosong = user memilih model di UI/request.
 - `DATALAB_AI_MODEL` — model 9Router untuk fitur Data Lab yang memakai AI (opsional, default `oc/deepseek-v4.1-flash-free`).
 - `API_INTERNAL_URL` — alamat FastAPI yang dipakai proxy BFF Next.js (default `http://127.0.0.1:8000`, juga dipakai container web saat host network).
 - `APP_PASSWORD` — password login admin Myth AI.
@@ -111,11 +110,11 @@ Akses dari perangkat lain di WiFi yang sama: `http://<IP-laptop>:3000`. Browser 
 docker compose up -d --build
 ```
 
-Service: `mysql` (127.0.0.1:3307), `ollama` (127.0.0.1:11435, GPU), `api` (127.0.0.1:8000), `web` (0.0.0.0:3000). Semua service memakai `restart: unless-stopped` sehingga hidup lagi setelah reboot selama Docker daemon aktif. Compose mewajibkan `APP_PASSWORD`, `SESSION_SECRET`, dan `INTERNAL_API_TOKEN` di `.env` root; nilai ini diteruskan ke `web`, dan token internal juga ke `api`.
+Service: `mysql` (127.0.0.1:3307), `api` (127.0.0.1:8000), `web` (0.0.0.0:3000). Semua service memakai `restart: unless-stopped` sehingga hidup lagi setelah reboot selama Docker daemon aktif. Compose mewajibkan `APP_PASSWORD`, `SESSION_SECRET`, dan `INTERNAL_API_TOKEN` di `.env` root; nilai ini diteruskan ke `web`, dan token internal juga ke `api`.
 
-- **Ollama**: service `ollama-setup` otomatis menjalankan `ollama pull qwen3.5:4b` dan `nomic-embed-text` ke volume `myth_ollama_data`; API memakai `http://ollama:11434`. GPU NVIDIA diteruskan lewat reservasi device Compose.
+- **Embedding RAG**: tanpa Ollama, `apps/api/embeddings.py` memakai hashing/leksikal lokal (unigram + bigram, tanpa dependensi atau RAM tambahan).
 - **Model & data**: database di volume `myth_mysql_data`; file runtime di bind mount `apps/api/{journals,data,artifacts,reports,workspace}`. API berjalan sebagai UID/GID host (`MYTH_UID`/`MYTH_GID`, default `1000:1000`) supaya folder bind mount bisa ditulis; sesuaikan di `.env` bila UID user berbeda.
-- **9Router**: API mengakses 9Router di host lewat `http://host.docker.internal:20128/v1` (pastikan 9Router listen di `0.0.0.0`, bukan hanya `127.0.0.1`).
+- **9Router**: API memakai `network_mode: host` sehingga mengakses 9Router di `http://127.0.0.1:20128/v1` (default `.env`: `NINE_ROUTER_BASE_URL_DOCKER=http://127.0.0.1:20128/v1`). 9Router dijalankan sebagai systemd user service (`~/.config/systemd/user/9router.service`) dengan `loginctl enable-linger daniel`.
 - **Sandbox Python**: tetap memakai bubblewrap (`bwrap`) di dalam container dengan `seccomp/apparmor: unconfined`; `/proc` di-bind read-only karena mounting procfs baru ditolak kernel di dalam Docker.
 - **Backup/restore**: `scripts/backup.sh` mendeteksi container MySQL lewat `DB_PORT` di `.env` (Docker: `3307`) dan menyertakan dump MySQL + file runtime termasuk `data/app.db`.
 
@@ -124,7 +123,7 @@ Hentikan stack: `docker compose down` (data tetap aman di volume/bind mount).
 ## API Utama
 
 - `GET /health` — status engine, MySQL, jurnal, provider, default model.
-- `GET /models` — daftar model dari Ollama, 9Router, OpenRouter.
+- `GET /models` — daftar model dari 9Router dan OpenRouter (OpenRouter disembunyikan di UI).
 - `POST /chat` — `{message, provider, model, conversation_id?, dataset_id?}` → jawaban + event tool + sitasi/sumber + verifikasi angka; riwayat tersimpan di MySQL bila `conversation_id` dikirim.
 - `GET /conversations`, `POST /conversations`, `GET /conversations/{id}/messages`, `PATCH /conversations/{id}`, `DELETE /conversations/{id}` — riwayat percakapan.
 - `POST /datasets`, `GET /datasets`, `GET /datasets/{id}`, `DELETE /datasets/{id}` — upload/profil dataset CSV/Excel.

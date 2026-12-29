@@ -228,7 +228,7 @@ export default function Home() {
             Akses lewat WiFi yang sama. Laptop harus menyala selama dipakai.
           </p>
           <p className="border-t border-white/[0.06] pt-2.5 text-[10.5px] tracking-wide text-slate-600">
-            Ollama <span className="text-slate-800">·</span> 9Router <span className="text-slate-800">·</span> OpenRouter
+            9Router <span className="text-slate-800">·</span> lokal
           </p>
         </div>
       </aside>

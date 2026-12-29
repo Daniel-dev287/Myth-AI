@@ -140,7 +140,7 @@ def test_conversations_crud_and_persistence(monkeypatch):
 
         monkeypatch.setattr(main, "run_turn", fake_run_turn)
         res = client.post("/chat", json={
-            "message": "Halo dengan riwayat", "provider": "ollama", "model": "qwen3.5:4b", "conversation_id": cid,
+            "message": "Halo dengan riwayat", "provider": "9router", "model": "oc/deepseek-v4.1-flash-free", "conversation_id": cid,
         })
         assert res.status_code == 200, res.text
         body = res.json()

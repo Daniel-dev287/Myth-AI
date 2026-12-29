@@ -26,9 +26,11 @@ def _fake_embed(texts):
 
 
 def test_provider_registry_and_normalization():
-    assert providers.get_provider("ollama").name == "ollama"
     assert providers.get_provider("9router").name == "9router"
     assert providers.get_provider("openrouter").name == "openrouter"
+    assert providers.get_provider("").name == "9router"
+    with pytest.raises(ValueError):
+        providers.get_provider("ollama")
     with pytest.raises(ValueError):
         providers.get_provider("unknown")
     calls = providers._normalize_tool_calls([
@@ -77,16 +79,18 @@ def test_journal_rag_index_search_citation_and_delete(tmp_path, monkeypatch):
 
 
 def test_api_health_and_models(monkeypatch):
-    monkeypatch.setattr(main, "list_all_models", lambda: [{"provider": "ollama", "id": "qwen3.5:4b"}])
+    monkeypatch.setattr(main, "list_all_models", lambda: [{"provider": "9router", "id": "oc/deepseek-v4.1-flash-free"}])
     client = TestClient(main.app)
     res = client.get("/health")
     assert res.status_code == 200
     body = res.json()
     assert body["status"] == "ok"
-    assert "ollama" in body["providers"]
+    assert "9router" in body["providers"]
+    assert "ollama" not in body["providers"]
+    assert "ollama_host" not in body
     res = client.get("/models")
     assert res.status_code == 200
-    assert res.json()["models"][0]["id"] == "qwen3.5:4b"
+    assert res.json()["models"][0]["id"] == "oc/deepseek-v4.1-flash-free"
 
 
 def test_api_dataset_upload_profile_and_delete(monkeypatch):
@@ -110,11 +114,18 @@ def test_api_dataset_upload_profile_and_delete(monkeypatch):
         assert deleted.status_code == 200
 
 
+def test_api_chat_rejects_removed_ollama_provider():
+    client = TestClient(main.app)
+    res = client.post("/chat", json={"message": "Halo", "provider": "ollama", "model": "qwen3.5:4b"})
+    assert res.status_code == 400
+    assert "Provider tidak dikenal" in res.json()["detail"]
+
+
 def test_api_chat_delegates_to_orchestrator(monkeypatch):
     captured = {}
 
     class FakeProvider:
-        name = "ollama"
+        name = "9router"
 
     def fake_get_provider(name, settings=None):
         captured["provider"] = name
@@ -131,11 +142,11 @@ def test_api_chat_delegates_to_orchestrator(monkeypatch):
     monkeypatch.setattr(main, "get_provider", fake_get_provider)
     monkeypatch.setattr(main, "run_turn", fake_run_turn)
     client = TestClient(main.app)
-    res = client.post("/chat", json={"message": "Halo Myth", "provider": "ollama", "model": "qwen3.5:4b"})
+    res = client.post("/chat", json={"message": "Halo Myth", "provider": "9router", "model": "oc/deepseek-v4.1-flash-free"})
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["content"] == "Jawaban uji"
-    assert body["provider"] == "ollama"
-    assert captured["provider"] == "ollama"
+    assert body["provider"] == "9router"
+    assert captured["provider"] == "9router"
     assert captured["user_input"] == "Halo Myth"
-    assert captured["client"].name == "ollama"
+    assert captured["client"].name == "9router"

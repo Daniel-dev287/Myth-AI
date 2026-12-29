@@ -29,9 +29,18 @@ export default function SettingsPanel() {
         api<{ settings: AppSettings }>("/settings"),
       ]);
       setHealth(h);
-      setModels(m.models.filter((item) => item.provider !== "openrouter"));
-      setDefaultProvider(s.settings.default_provider || "");
-      setDefaultModel(s.settings.default_model || "");
+      const visible = m.models.filter((item) => item.provider !== "openrouter" && item.provider !== "ollama");
+      setModels(visible);
+      const storedProvider = s.settings.default_provider || "";
+      const validProvider = storedProvider === "9router" || visible.some((item) => item.provider === storedProvider)
+        ? storedProvider
+        : "9router";
+      const storedModel = s.settings.default_model || "";
+      const validModel = validProvider && visible.some((item) => item.provider === validProvider && item.id === storedModel)
+        ? storedModel
+        : visible.find((item) => item.provider === validProvider)?.id || "";
+      setDefaultProvider(validProvider);
+      setDefaultModel(validModel);
       setChartTheme(s.settings.chart_theme || "dark");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Gagal memuat pengaturan");
@@ -44,7 +53,7 @@ export default function SettingsPanel() {
     void load();
   }, [load]);
 
-  const providers = useMemo(() => Array.from(new Set(["ollama", "9router", ...models.map((m) => m.provider)])).filter((p) => p !== "openrouter"), [models]);
+  const providers = useMemo(() => Array.from(new Set(["9router", ...models.map((m) => m.provider)])).filter((p) => p !== "openrouter" && p !== "ollama"), [models]);
   const modelsForProvider = useMemo(() => models.filter((m) => m.provider === defaultProvider), [models, defaultProvider]);
   const grouped = useMemo(() => {
     const map = new Map<string, ProviderModel[]>();
@@ -110,7 +119,7 @@ export default function SettingsPanel() {
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               <StatCard label="Engine" value={<span className="inline-flex items-center gap-1.5 text-emerald-300"><CheckCircle2 className="h-4 w-4" aria-hidden /> {health.status}</span>} hint="FastAPI /health" />
               <StatCard label="MySQL" value={health.db ? "Terhubung" : "Tidak terhubung"} hint="penyimpanan metadata" />
-              <StatCard label="Host Ollama" value={<span className="text-sm">{health.ollama_host}</span>} hint="model lokal" />
+              <StatCard label="Provider" value={<span className="text-sm">9Router</span>} hint="localhost:20128" />
               <StatCard label="Jurnal terindeks" value={health.journals} hint="RAG Second Brain" />
             </div>
             <p className="mt-3 text-xs text-slate-500">
@@ -177,7 +186,7 @@ export default function SettingsPanel() {
 
       <SectionCard title="Model tersedia" subtitle="Semua provider diposisikan setara; pilih yang diinginkan di header Myth Chat">
         {models.length === 0 ? (
-          <p className="text-sm text-slate-400">Belum ada model terdeteksi. Periksa Ollama dan 9Router.</p>
+          <p className="text-sm text-slate-400">Belum ada model terdeteksi. Pastikan 9Router berjalan di localhost:20128.</p>
         ) : (
           <div className="space-y-3">
             {grouped.map(([prov, list]) => (

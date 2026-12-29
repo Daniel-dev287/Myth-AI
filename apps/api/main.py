@@ -154,7 +154,7 @@ async def _save_upload_stream(file: UploadFile, directory: Path, max_bytes: Opti
 class ChatRequest(BaseModel):
     message: str = ""
     messages: Optional[List[Dict[str, Any]]] = None
-    provider: str = "ollama"
+    provider: str = "9router"
     model: str = ""
     conversation_id: Optional[int] = None
     dataset_id: Optional[str] = None
@@ -277,7 +277,6 @@ def health() -> Dict[str, Any]:
     return {
         "status": "ok",
         "db": db_ok,
-        "ollama_host": settings.ollama_host,
         "providers": list(PROVIDERS),
         "journals": len(docs),
         "model_defaults": {"provider": settings.default_provider, "model": settings.default_model},
@@ -368,15 +367,12 @@ def delete_dataset(dataset_id: str) -> Dict[str, Any]:
 @app.post("/chat")
 def chat(req: ChatRequest) -> Dict[str, Any]:
     settings = _settings()
-    provider_name = (req.provider or myth_store.get_setting("default_provider", "") or settings.default_provider or "ollama").strip().lower()
+    provider_name = (req.provider or myth_store.get_setting("default_provider", "") or settings.default_provider or "9router").strip().lower()
     if provider_name not in PROVIDERS:
         raise HTTPException(status_code=400, detail=f"Provider tidak dikenal: {provider_name}")
     model = (req.model or myth_store.get_setting("default_model", "") or settings.default_model or "").strip()
     if not model:
-        if provider_name == "ollama":
-            model = "qwen3.5:4b"
-        else:
-            raise HTTPException(status_code=400, detail="Model wajib diisi untuk provider ini.")
+        raise HTTPException(status_code=400, detail="Model wajib diisi untuk provider ini.")
     user_text = (req.message or "").strip()
     if not user_text and req.messages:
         for item in reversed(req.messages):
