@@ -450,7 +450,18 @@ def chat(req: ChatRequest) -> Dict[str, Any]:
     }
     if dataset_evidence:
         evidence["dataset"] = dataset_evidence
-    verification = build_verification(result.final_content, evidence, result.task.sources)
+    try:
+        journal_store = JournalStore()
+    except Exception:
+        journal_store = None
+    try:
+        evidence_snippets = myth_store.list_evidence_snippets(limit=200)
+    except Exception:
+        evidence_snippets = []
+    verification = build_verification(
+        result.final_content, evidence, result.task.sources,
+        store=journal_store, snippets=evidence_snippets,
+    )
 
     if persist:
         new_items = messages[before_turn:]
@@ -934,7 +945,18 @@ def create_report(dataset_id: str, req: ReportRequest) -> Dict[str, Any]:
     except Exception as exc:
         logger.exception("Laporan gagal dibuat")
         raise HTTPException(status_code=500, detail=f"Gagal membuat laporan: {exc}") from exc
-    verification = build_verification(result["markdown"], _report_evidence(row, df))
+    try:
+        journal_store = JournalStore()
+    except Exception:
+        journal_store = None
+    try:
+        evidence_snippets = myth_store.list_evidence_snippets(limit=200)
+    except Exception:
+        evidence_snippets = []
+    verification = build_verification(
+        result["markdown"], _report_evidence(row, df),
+        store=journal_store, snippets=evidence_snippets,
+    )
     rid = myth_store.save_report(
         dataset_id=row["id"], title=result["title"], markdown=result["markdown"],
         docx_path=result.get("docx_path", ""), pdf_path=result.get("pdf_path", ""), md_path=result.get("md_path", ""),
@@ -992,7 +1014,107 @@ def delete_report(report_id: int) -> Dict[str, Any]:
             except Exception:
                 pass
     myth_store.delete_report(report_id)
+    try:
+        myth_store.replace_claims("report", str(report_id), [])
+    except Exception:
+        pass
     return {"deleted": True, "id": report_id}
+
+
+@app.post("/research/verify")
+def research_verify(req: Dict[str, Any]) -> Dict[str, Any]:
+    text = str(req.get("text") or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Teks yang diverifikasi tidak boleh kosong.")
+    evidence: Dict[str, Any] = {}
+    dataset_id = str(req.get("dataset_id") or "").strip()
+    if dataset_id:
+        row, df = _load_dataset(dataset_id)
+        evidence = _report_evidence(row, df)
+    try:
+        store = JournalStore()
+    except Exception:
+        store = None
+    try:
+        snippets = myth_store.list_evidence_snippets(limit=300)
+    except Exception:
+        snippets = []
+    return build_verification(text, evidence, [], store=store, snippets=snippets)
+
+
+@app.get("/research/claims")
+def research_claims(source_type: Optional[str] = Query(default=None),
+                    source_id: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    return {"claims": myth_store.list_claims(source_type=source_type, source_id=source_id)}
+
+
+@app.post("/research/claims")
+def research_create_claim(req: Dict[str, Any]) -> Dict[str, Any]:
+    claim_text = str(req.get("claim_text") or "").strip()
+    if len(claim_text) < 5:
+        raise HTTPException(status_code=400, detail="Teks klaim minimal 5 karakter.")
+    evidence_items = []
+    for ev in req.get("evidence") or []:
+        if not isinstance(ev, dict):
+            continue
+        quote = str(ev.get("quote") or "").strip()
+        if not quote:
+            continue
+        evidence_items.append({
+            "doc_id": ev.get("doc_id"),
+            "chunk_id": ev.get("chunk_id"),
+            "page": ev.get("page"),
+            "quote": quote,
+            "match_score": ev.get("match_score"),
+            "relation": ev.get("relation") or "mendukung",
+        })
+    status = str(req.get("status") or ("sebagian" if evidence_items else "belum_cukup_bukti"))
+    claim_id = myth_store.save_claim(
+        claim_text=claim_text, status=status, source_type="manual",
+        source_id=req.get("source_id") or None, section=req.get("section") or None,
+        confidence=req.get("confidence"), evidence_kind="manual" if evidence_items else "tidak_ada",
+        detail={"note": str(req.get("note") or "").strip()}, evidence=evidence_items,
+    )
+    if not claim_id:
+        raise HTTPException(status_code=503, detail="Gagal menyimpan klaim.")
+    return {"claim": myth_store.get_claim(int(claim_id))}
+
+
+@app.post("/research/claims/{claim_id}/evidence")
+def research_add_claim_evidence(claim_id: int, req: Dict[str, Any]) -> Dict[str, Any]:
+    claim = myth_store.get_claim(claim_id)
+    if not claim:
+        raise HTTPException(status_code=404, detail="Klaim tidak ditemukan.")
+    quote = str(req.get("quote") or "").strip()
+    if not quote:
+        raise HTTPException(status_code=400, detail="Kutipan bukti tidak boleh kosong.")
+    doc_id = req.get("doc_id")
+    if doc_id:
+        store = JournalStore()
+        if not store.get_document(str(doc_id)):
+            raise HTTPException(status_code=404, detail="Dokumen sumber bukti tidak ditemukan.")
+    ev = {
+        "doc_id": doc_id,
+        "chunk_id": req.get("chunk_id"),
+        "page": int(req["page"]) if req.get("page") not in (None, "") else None,
+        "quote": quote,
+        "match_score": req.get("match_score"),
+        "relation": req.get("relation") or "mendukung",
+    }
+    ev_id = myth_store.add_claim_evidence(claim_id, ev)
+    if not ev_id:
+        raise HTTPException(status_code=503, detail="Gagal menambahkan bukti ke klaim.")
+    if claim.get("status") in ("belum_cukup_bukti", "tidak_didukung"):
+        myth_store.update_claim_status(claim_id, "perlu_ditinjau")
+    return {"claim": myth_store.get_claim(claim_id)}
+
+
+@app.delete("/research/claims/{claim_id}")
+def research_delete_claim(claim_id: int) -> Dict[str, Any]:
+    if not myth_store.get_claim(claim_id):
+        raise HTTPException(status_code=404, detail="Klaim tidak ditemukan.")
+    myth_store.delete_claim(claim_id)
+    return {"deleted": True, "id": claim_id}
 
 
 @app.get("/artifacts/{path:path}")

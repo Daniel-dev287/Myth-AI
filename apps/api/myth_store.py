@@ -511,6 +511,119 @@ def delete_evidence_snippet(snippet_id: int) -> bool:
     return res is not None
 
 
+def _load_claim_evidence(claim_id: int) -> list[dict[str, Any]]:
+    rows = _query(
+        "SELECT id, claim_id, doc_id, chunk_id, page, quote, match_score, relation, created_at "
+        "FROM myth_claim_evidence WHERE claim_id=%s ORDER BY id ASC",
+        (claim_id,),
+    ) or []
+    return [dict(r) for r in rows]
+
+
+def _hydrate_claim(row: dict[str, Any]) -> dict[str, Any]:
+    item = dict(row)
+    item["detail"] = _loads(item.pop("detail_json", None)) or {}
+    item["numeric_ok"] = None if item.get("numeric_ok") is None else bool(item.get("numeric_ok"))
+    item["evidence"] = _load_claim_evidence(int(item["id"]))
+    return item
+
+
+def save_claim(*, claim_text: str, status: str = "belum_cukup_bukti",
+               source_type: str = "manual", source_id: Optional[str] = None,
+               section: Optional[str] = None, confidence: Optional[float] = None,
+               numeric_ok: Optional[bool] = None, citation_count: int = 0,
+               evidence_kind: Optional[str] = None, detail: Optional[dict[str, Any]] = None,
+               evidence: Optional[list[dict[str, Any]]] = None) -> Optional[int]:
+    claim_id = _query(
+        """INSERT INTO myth_claims
+           (source_type, source_id, claim_text, section, status, confidence, numeric_ok,
+            citation_count, evidence_kind, detail_json)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+        (source_type, source_id, claim_text, section, status, confidence,
+         None if numeric_ok is None else (1 if numeric_ok else 0),
+         int(citation_count or 0), evidence_kind, _dumps(detail or {})), fetch="exec",
+    )
+    if not claim_id:
+        return None
+    for ev in evidence or []:
+        add_claim_evidence(int(claim_id), ev)
+    return int(claim_id)
+
+
+def add_claim_evidence(claim_id: int, ev: dict[str, Any]) -> Optional[int]:
+    return _query(
+        """INSERT INTO myth_claim_evidence
+           (claim_id, doc_id, chunk_id, page, quote, match_score, relation)
+           VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+        (int(claim_id), ev.get("doc_id"), ev.get("chunk_id"), ev.get("page"), ev.get("quote"),
+         ev.get("match_score"), ev.get("relation") or "mendukung"), fetch="exec",
+    )
+
+
+def replace_claims(source_type: str, source_id: str, claims: list[dict[str, Any]]) -> list[int]:
+    existing = _query(
+        "SELECT id FROM myth_claims WHERE source_type=%s AND source_id=%s",
+        (source_type, source_id),
+    ) or []
+    for row in existing:
+        _query("DELETE FROM myth_claim_evidence WHERE claim_id=%s", (int(row["id"]),), fetch="exec")
+    _query("DELETE FROM myth_claims WHERE source_type=%s AND source_id=%s", (source_type, source_id), fetch="exec")
+    ids: list[int] = []
+    for claim in claims:
+        cid = save_claim(
+            claim_text=str(claim.get("text") or claim.get("claim_text") or ""),
+            status=str(claim.get("status") or "belum_cukup_bukti"),
+            source_type=source_type, source_id=source_id,
+            section=claim.get("section"), confidence=claim.get("confidence"),
+            numeric_ok=claim.get("numeric_ok"), citation_count=int(claim.get("citation_count") or 0),
+            evidence_kind=claim.get("evidence_kind"),
+            detail={k: v for k, v in claim.items() if k not in {"evidence", "text", "claim_text"}},
+            evidence=claim.get("evidence") or [],
+        )
+        if cid:
+            ids.append(cid)
+    return ids
+
+
+def list_claims(source_type: Optional[str] = None, source_id: Optional[str] = None,
+                limit: int = 300) -> list[dict[str, Any]]:
+    clauses, params = [], []
+    if source_type:
+        clauses.append("source_type=%s")
+        params.append(source_type)
+    if source_id:
+        clauses.append("source_id=%s")
+        params.append(str(source_id))
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(int(limit))
+    rows = _query(f"SELECT * FROM myth_claims{where} ORDER BY id DESC LIMIT %s", tuple(params)) or []
+    return [_hydrate_claim(dict(r)) for r in rows]
+
+
+def get_claim(claim_id: int) -> Optional[dict[str, Any]]:
+    row = _query("SELECT * FROM myth_claims WHERE id=%s", (int(claim_id),), fetch="one")
+    return _hydrate_claim(dict(row)) if row else None
+
+
+def delete_claim(claim_id: int) -> bool:
+    _query("DELETE FROM myth_claim_evidence WHERE claim_id=%s", (int(claim_id),), fetch="exec")
+    res = _query("DELETE FROM myth_claims WHERE id=%s", (int(claim_id),), fetch="exec")
+    return res is not None
+
+
+def update_claim_status(claim_id: int, status: str, confidence: Optional[float] = None) -> bool:
+    if confidence is None:
+        res = _query(
+            "UPDATE myth_claims SET status=%s WHERE id=%s", (status, int(claim_id)), fetch="exec",
+        )
+    else:
+        res = _query(
+            "UPDATE myth_claims SET status=%s, confidence=%s WHERE id=%s",
+            (status, float(confidence), int(claim_id)), fetch="exec",
+        )
+    return res is not None
+
+
 def get_setting(key: str, default: Any = None) -> Any:
     row = _query("SELECT v FROM myth_settings WHERE k=%s", (key,), fetch="one")
     if not row:

@@ -112,9 +112,29 @@ def verify_text_against_sources(answer: str, sources: List[Dict[str, Any]]) -> L
     return citations
 
 
-def build_verification(answer: str, evidence: Any, sources: List[Dict[str, Any]] | None = None) -> Dict[str, Any]:
+def build_verification(answer: str, evidence: Any, sources: List[Dict[str, Any]] | None = None,
+                       *, store: Any = None, snippets: List[Dict[str, Any]] | None = None) -> Dict[str, Any]:
     result = verify_numbers(answer, evidence)
     cited = verify_text_against_sources(answer, sources or [])
     result["citations_mentioned"] = cited
     result["level"] = "tinggi" if result["ratio"] >= 0.9 else ("sedang" if result["ratio"] >= 0.7 else "perlu ditinjau")
+    try:
+        from research.claims import verify_text_claims
+
+        claim_result = verify_text_claims(answer, evidence=evidence, store=store, snippets=snippets or [])
+        result["claims"] = claim_result["claims"]
+        result["claim_summary"] = claim_result["claim_summary"]
+        result["citation_checks"] = claim_result["citation_checks"]
+        result["uncertainty_level"] = claim_result["uncertainty_level"]
+        result["uncertainty_label"] = claim_result["uncertainty_label"]
+    except Exception as exc:
+        result.setdefault("claims", [])
+        result.setdefault("claim_summary", {
+            "total": 0, "didukung": 0, "sebagian": 0, "perlu_ditinjau": 0,
+            "tidak_didukung": 0, "belum_cukup_bukti": 0, "supported_ratio": 0.0,
+            "uncertainty_level": "belum_cukup_bukti", "uncertainty_label": "Belum cukup bukti",
+        })
+        result.setdefault("citation_checks", [])
+        result.setdefault("uncertainty_level", "belum_cukup_bukti")
+        result["claim_error"] = f"{type(exc).__name__}: {exc}"
     return result
