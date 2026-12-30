@@ -4,9 +4,11 @@ import hashlib
 import logging
 import re
 import secrets
+import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -30,6 +32,7 @@ from journal_rag import JournalStore
 from model_card import build_model_card
 from providers import PROVIDERS, get_provider, list_all_models
 from research import lineage as research_lineage
+from research import reproducibility as research_repro
 from run_turn import run_turn
 from tool_executor import ToolRegistry
 from verification import build_verification
@@ -276,6 +279,43 @@ def _log_lineage(dataset_id: str, event_type: str, description: str, *,
         )
     except Exception:
         logger.warning("Gagal mencatat lineage (%s)", event_type, exc_info=True)
+
+
+def _save_run_manifest(*, run_type: str, run_id: str, dataset_id: str,
+                       dataset_version: Optional[Dict[str, Any]], config: Dict[str, Any],
+                       metrics: Dict[str, Any], artifacts: List[Any],
+                       started_at: Optional[str] = None, finished_at: Optional[str] = None,
+                       duration_ms: Optional[float] = None,
+                       extra: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    try:
+        manifest, manifest_sha = research_repro.build_manifest(
+            run_type=run_type, run_id=run_id, dataset_id=dataset_id,
+            dataset_version=dataset_version, config=config, metrics=metrics,
+            artifacts=artifacts, started_at=started_at, finished_at=finished_at,
+            duration_ms=duration_ms, extra=extra,
+        )
+        saved = research_repro.save_manifest(
+            run_type=run_type, run_id=run_id, dataset_id=dataset_id,
+            dataset_version=dataset_version, manifest=manifest, manifest_sha256=manifest_sha,
+        )
+        if saved:
+            saved["manifest_summary"] = {
+                "schema_version": manifest.get("schema_version"),
+                "created_at": manifest.get("created_at"),
+                "run_type": run_type,
+                "run_id": run_id,
+                "dataset": manifest.get("dataset") or {},
+                "config": manifest.get("config") or {},
+                "metrics": manifest.get("metrics") or {},
+                "artifacts": [
+                    {"path": a.get("path"), "sha256": a.get("sha256"), "size": a.get("size")}
+                    for a in (manifest.get("artifacts") or [])
+                ],
+            }
+        return saved
+    except Exception:
+        logger.warning("Gagal membuat manifest reproduksibilitas", exc_info=True)
+        return None
 
 
 def _auto_figures(dataset_id: str, extra: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
@@ -869,11 +909,15 @@ def dataset_automl(dataset_id: str, req: AutoMLRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="bootstrap_iterations harus antara 0 dan 2000.")
     if req.purge_gap < 0:
         raise HTTPException(status_code=400, detail="purge_gap tidak boleh negatif.")
+    started_at = datetime.now(timezone.utc).isoformat()
+    started_perf = time.perf_counter()
+    dataset_version = _lineage_version_for(row)
+    requested_model = (req.model or dl_config.AI_MODEL) if req.use_ai else req.model
     try:
         result = dl_automl.run_automl(
             df, req.target.strip(), task=req.task, test_size=req.test_size, random_state=req.random_state,
             dataset_id=row["id"], algorithms=req.algorithms, use_ai=req.use_ai,
-            model=(req.model or dl_config.AI_MODEL) if req.use_ai else req.model,
+            model=requested_model,
             summary=data_utils.summarize_dataframe(df), clean=req.clean,
             validation_strategy=req.validation_strategy, cv_folds=req.cv_folds,
             cv_repeats=req.cv_repeats, val_size=req.val_size, time_column=req.time_column,
@@ -890,6 +934,52 @@ def dataset_automl(dataset_id: str, req: AutoMLRequest) -> Dict[str, Any]:
     result["model_card"] = card
     run_id = myth_store.save_ml_run(dataset_id=row["id"], target=req.target.strip(), task=result.get("task", req.task), results=result)
     result["run_id_db"] = run_id
+    finished_at = datetime.now(timezone.utc).isoformat()
+    duration_ms = (time.perf_counter() - started_perf) * 1000.0
+    effective_algorithms = list((result.get("models") or {}).keys()) or list(req.algorithms or [])
+    manifest_config = {
+        "target": req.target.strip(), "task": result.get("task", req.task),
+        "test_size": req.test_size, "random_state": req.random_state,
+        "algorithms": effective_algorithms, "clean": req.clean,
+        "validation_strategy": req.validation_strategy, "cv_folds": req.cv_folds,
+        "cv_repeats": req.cv_repeats, "val_size": req.val_size,
+        "time_column": req.time_column, "forecast_horizon": req.forecast_horizon,
+        "class_order": req.class_order, "confidence_level": req.confidence_level,
+        "bootstrap_iterations": req.bootstrap_iterations, "purge_gap": req.purge_gap,
+        "use_ai": req.use_ai, "model": requested_model or None,
+    }
+    manifest_artifacts = [result.get("model_artifact")] + [
+        c.get("path") for c in (result.get("charts") or []) if isinstance(c, dict) and c.get("path")
+    ]
+    repro = _save_run_manifest(
+        run_type="automl", run_id=str(run_id or uuid.uuid4().hex[:8]),
+        dataset_id=row["id"], dataset_version=dataset_version,
+        config=manifest_config, metrics=dict(result.get("best_metrics") or {}),
+        artifacts=manifest_artifacts, started_at=started_at, finished_at=finished_at,
+        duration_ms=duration_ms,
+        extra={"best_model": result.get("best_model"), "task": result.get("task"),
+               "n_rows": result.get("n_rows"), "n_features": result.get("n_features")},
+    )
+    if repro:
+        result["reproducibility"] = repro
+        if run_id:
+            try:
+                myth_store.update_ml_run_results(int(run_id), result)
+            except Exception:
+                logger.warning("Gagal menyimpan info reproduksibilitas Auto-ML", exc_info=True)
+    if dataset_version:
+        result["dataset_version"] = _lineage_version_public(dataset_version)
+    _log_lineage(
+        row["id"], "automl",
+        f"Auto-ML {result.get('task_label') or result.get('task', '')}: model terbaik {result.get('best_model', '')}.",
+        params={
+            "target": req.target.strip(), "best_model": result.get("best_model"),
+            "task": result.get("task"), "random_state": req.random_state,
+            "test_size": req.test_size, "algorithms": effective_algorithms,
+        },
+        source_run_type="automl", source_run_id=str(run_id or ""),
+        rows_after=int(result.get("n_rows") or len(df)), cols_after=int(len(df.columns)),
+    )
     return result
 
 
@@ -904,7 +994,29 @@ def dataset_automl_latest(dataset_id: str) -> Dict[str, Any]:
     result = run.get("results") or {}
     if "model_card" not in result:
         result["model_card"] = build_model_card(result)
-    return {"run_id": run.get("id"), "target": run.get("target"), "task": run.get("task"), "created_at": str(run.get("created_at") or ""), "result": result}
+    manifest = None
+    try:
+        manifest = myth_store.latest_repro_manifest("automl", str(run.get("id")))
+    except Exception:
+        manifest = None
+    payload: Dict[str, Any] = {
+        "run_id": run.get("id"), "target": run.get("target"), "task": run.get("task"),
+        "created_at": str(run.get("created_at") or ""), "result": result,
+    }
+    if result.get("reproducibility"):
+        payload["reproducibility"] = result.get("reproducibility")
+    elif manifest:
+        payload["reproducibility"] = {
+            "manifest_id": manifest.get("id"),
+            "manifest_sha256": manifest.get("manifest_sha256"),
+            "replay_supported": True,
+        }
+    else:
+        payload["reproducibility"] = {
+            "manifest_id": None, "legacy": True, "replay_supported": False,
+            "note": "Run lama belum memiliki manifest reproduksibilitas. Latih ulang untuk membuat manifest.",
+        }
+    return payload
 
 
 @app.post("/datasets/{dataset_id}/automl/evaluate")
@@ -958,11 +1070,14 @@ async def dataset_automl_evaluate(dataset_id: str, file: UploadFile = File(...))
 def dataset_refinery(dataset_id: str, req: RefineryRequest) -> Dict[str, Any]:
     row, df = _load_dataset(dataset_id)
     target = (req.target or "").strip() or None
+    started_at = datetime.now(timezone.utc).isoformat()
+    started_perf = time.perf_counter()
+    dataset_version = _lineage_version_for(row)
+    requested_model = (req.model or dl_config.AI_MODEL) if req.use_ai else req.model
     try:
         result = dl_refinery.run_refinery(
             dataset=row, df=df, summary=data_utils.summarize_dataframe(df), target=target,
-            model=(req.model or dl_config.AI_MODEL) if req.use_ai else req.model,
-            use_ai=req.use_ai, dataset_id=row["id"],
+            model=requested_model, use_ai=req.use_ai, dataset_id=row["id"],
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -971,6 +1086,67 @@ def dataset_refinery(dataset_id: str, req: RefineryRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Olah Data gagal: {exc}") from exc
     run_id = myth_store.save_refinery_run(dataset_id=row["id"], target=result.get("target", ""), results=result)
     result["run_id_db"] = run_id
+    finished_at = datetime.now(timezone.utc).isoformat()
+    duration_ms = (time.perf_counter() - started_perf) * 1000.0
+    manifest_config = {
+        "target": result.get("target"), "requested_target": target,
+        "use_ai": req.use_ai, "model": requested_model or None,
+        "dataset_name": row.get("name") or "",
+    }
+    charts = []
+    imp = result.get("importance") or {}
+    if isinstance(imp, dict) and imp.get("chart"):
+        charts.append(imp["chart"])
+    for tok in result.get("tokenization") or []:
+        if isinstance(tok, dict) and tok.get("chart"):
+            charts.append(tok["chart"])
+    repro = _save_run_manifest(
+        run_type="refinery", run_id=str(run_id or uuid.uuid4().hex[:8]),
+        dataset_id=row["id"], dataset_version=dataset_version,
+        config=manifest_config, metrics=research_repro.refinery_metrics(result),
+        artifacts=[result.get("cleaned_csv")] + charts,
+        started_at=started_at, finished_at=finished_at, duration_ms=duration_ms,
+        extra={"target_source": result.get("target_source"), "task": result.get("task")},
+    )
+    derived_version = None
+    cleaned_csv = result.get("cleaned_csv")
+    if cleaned_csv:
+        try:
+            derived_version = research_lineage.register_derived_version(
+                dataset_id=row["id"], source_file=str(cleaned_csv),
+                change_type="refinery",
+                change_summary=(
+                    f"Olah Data: pembersihan/enrichment, target '{result.get('target', '')}'."
+                ),
+                params={
+                    "target": result.get("target"), "target_source": result.get("target_source"),
+                    "cleaning": result.get("cleaning") or {}, "use_ai": req.use_ai,
+                    "run_id": run_id,
+                },
+                source_run_type="refinery", source_run_id=str(run_id or ""),
+            )
+        except Exception:
+            logger.warning("Gagal mendaftarkan versi hasil refinery", exc_info=True)
+    if repro:
+        result["reproducibility"] = repro
+    if derived_version:
+        result["dataset_version"] = _lineage_version_public(derived_version)
+    if run_id and (repro or derived_version):
+        try:
+            myth_store.update_refinery_run_results(int(run_id), result)
+        except Exception:
+            logger.warning("Gagal menyimpan info reproduksibilitas Olah Data", exc_info=True)
+    _log_lineage(
+        row["id"], "refinery",
+        f"Olah Data selesai; target analisis '{result.get('target', '')}'.",
+        params={
+            "target": result.get("target"), "target_source": result.get("target_source"),
+            "cleaning": result.get("cleaning") or {}, "use_ai": req.use_ai,
+        },
+        source_run_type="refinery", source_run_id=str(run_id or ""),
+        rows_after=int((result.get("cleaning") or {}).get("rows_after") or len(df)),
+        cols_after=int((result.get("cleaning") or {}).get("cols_after") or len(df.columns)),
+    )
     return result
 
 
@@ -982,7 +1158,30 @@ def dataset_refinery_latest(dataset_id: str) -> Dict[str, Any]:
     run = myth_store.latest_refinery_run(row["id"])
     if not run:
         return {"result": None}
-    return {"run_id": run.get("id"), "target": run.get("target"), "created_at": str(run.get("created_at") or ""), "result": run.get("results") or {}}
+    result = run.get("results") or {}
+    payload: Dict[str, Any] = {
+        "run_id": run.get("id"), "target": run.get("target"),
+        "created_at": str(run.get("created_at") or ""), "result": result,
+    }
+    manifest = None
+    try:
+        manifest = myth_store.latest_repro_manifest("refinery", str(run.get("id")))
+    except Exception:
+        manifest = None
+    if result.get("reproducibility"):
+        payload["reproducibility"] = result.get("reproducibility")
+    elif manifest:
+        payload["reproducibility"] = {
+            "manifest_id": manifest.get("id"),
+            "manifest_sha256": manifest.get("manifest_sha256"),
+            "replay_supported": True,
+        }
+    else:
+        payload["reproducibility"] = {
+            "manifest_id": None, "legacy": True, "replay_supported": False,
+            "note": "Run lama belum memiliki manifest reproduksibilitas. Jalankan ulang Olah Data untuk membuat manifest.",
+        }
+    return payload
 
 
 @app.post("/datasets/{dataset_id}/sandbox")
@@ -1249,6 +1448,66 @@ def dataset_lineage(dataset_id: str) -> Dict[str, Any]:
     if not payload:
         raise HTTPException(status_code=404, detail="Dataset tidak ditemukan.")
     return payload
+
+
+@app.get("/research/manifests")
+def research_manifests(dataset_id: Optional[str] = Query(default=None),
+                       run_type: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    items = myth_store.list_repro_manifests(dataset_id=dataset_id, run_type=run_type)
+    out = []
+    for item in items:
+        manifest = item.get("manifest") or {}
+        out.append({
+            "id": item.get("id"),
+            "run_type": item.get("run_type"),
+            "run_id": item.get("run_id"),
+            "dataset_id": item.get("dataset_id"),
+            "dataset_version_id": item.get("dataset_version_id"),
+            "manifest_sha256": item.get("manifest_sha256"),
+            "created_at": str(item.get("created_at") or ""),
+            "manifest": manifest,
+        })
+    return {"manifests": out}
+
+
+@app.get("/research/manifests/{manifest_id}")
+def research_manifest_detail(manifest_id: int) -> Dict[str, Any]:
+    record = myth_store.get_repro_manifest(manifest_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Manifest tidak ditemukan.")
+    return {
+        "id": record.get("id"),
+        "run_type": record.get("run_type"),
+        "run_id": record.get("run_id"),
+        "dataset_id": record.get("dataset_id"),
+        "dataset_version_id": record.get("dataset_version_id"),
+        "manifest_sha256": record.get("manifest_sha256"),
+        "created_at": str(record.get("created_at") or ""),
+        "manifest": record.get("manifest") or {},
+        "markdown": research_repro.manifest_to_markdown(record.get("manifest") or {}),
+    }
+
+
+@app.post("/research/manifests/{manifest_id}/verify")
+def research_manifest_verify(manifest_id: int) -> Dict[str, Any]:
+    record = myth_store.get_repro_manifest(manifest_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Manifest tidak ditemukan.")
+    return research_repro.verify_manifest(record)
+
+
+@app.post("/research/manifests/{manifest_id}/replay")
+def research_manifest_replay(manifest_id: int) -> Dict[str, Any]:
+    record = myth_store.get_repro_manifest(manifest_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Manifest tidak ditemukan.")
+    try:
+        return research_repro.replay_manifest(record)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Replay manifest gagal")
+        raise HTTPException(status_code=500, detail=f"Replay gagal: {exc}") from exc
 
 
 @app.get("/artifacts/{path:path}")

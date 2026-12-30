@@ -752,6 +752,95 @@ def list_lineage_events(dataset_id: str) -> list[dict[str, Any]]:
     return out
 
 
+def save_repro_manifest(*, run_type: str, run_id: str, dataset_id: Optional[str],
+                        dataset_version_id: Optional[int], manifest: dict[str, Any],
+                        manifest_sha256: str) -> Optional[int]:
+    return _query(
+        """INSERT INTO myth_repro_manifests
+           (run_type, run_id, dataset_id, dataset_version_id, manifest_json, manifest_sha256)
+           VALUES (%s, %s, %s, %s, %s, %s)""",
+        (run_type, str(run_id), dataset_id, dataset_version_id, _dumps(manifest), manifest_sha256),
+        fetch="exec",
+    )
+
+
+def list_repro_manifests(dataset_id: Optional[str] = None, run_type: Optional[str] = None,
+                         limit: int = 100) -> list[dict[str, Any]]:
+    clauses, params = [], []
+    if dataset_id:
+        clauses.append("dataset_id=%s")
+        params.append(str(dataset_id))
+    if run_type:
+        clauses.append("run_type=%s")
+        params.append(str(run_type))
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(int(limit))
+    rows = _query(f"SELECT * FROM myth_repro_manifests{where} ORDER BY id DESC LIMIT %s", tuple(params)) or []
+    out = []
+    for row in rows:
+        item = dict(row)
+        item["manifest"] = _loads(item.pop("manifest_json", None)) or {}
+        out.append(item)
+    return out
+
+def delete_repro_manifests(dataset_id: str) -> bool:
+    res = _query("DELETE FROM myth_repro_manifests WHERE dataset_id=%s", (str(dataset_id),), fetch="exec")
+    return res is not None
+
+
+def get_repro_manifest(manifest_id: int) -> Optional[dict[str, Any]]:
+    row = _query("SELECT * FROM myth_repro_manifests WHERE id=%s", (int(manifest_id),), fetch="one")
+    if not row:
+        return None
+    item = dict(row)
+    item["manifest"] = _loads(item.pop("manifest_json", None)) or {}
+    return item
+
+
+def latest_repro_manifest(run_type: str, run_id: str) -> Optional[dict[str, Any]]:
+    row = _query(
+        "SELECT * FROM myth_repro_manifests WHERE run_type=%s AND run_id=%s ORDER BY id DESC LIMIT 1",
+        (run_type, str(run_id)), fetch="one",
+    )
+    if not row:
+        return None
+    item = dict(row)
+    item["manifest"] = _loads(item.pop("manifest_json", None)) or {}
+    return item
+
+
+def get_ml_run(run_id: int) -> Optional[dict[str, Any]]:
+    row = _query("SELECT * FROM myth_ml_runs WHERE id=%s", (int(run_id),), fetch="one")
+    if row:
+        row = dict(row)
+        row["results"] = _loads(row.get("results_json"))
+    return row
+
+
+def update_ml_run_results(run_id: int, results: dict[str, Any]) -> bool:
+    res = _query(
+        "UPDATE myth_ml_runs SET results_json=%s WHERE id=%s",
+        (_dumps(results), int(run_id)), fetch="exec",
+    )
+    return res is not None
+
+
+def get_refinery_run(run_id: int) -> Optional[dict[str, Any]]:
+    row = _query("SELECT * FROM myth_refinery_runs WHERE id=%s", (int(run_id),), fetch="one")
+    if row:
+        row = dict(row)
+        row["results"] = _loads(row.get("results_json"))
+    return row
+
+
+def update_refinery_run_results(run_id: int, results: dict[str, Any]) -> bool:
+    res = _query(
+        "UPDATE myth_refinery_runs SET results_json=%s WHERE id=%s",
+        (_dumps(results), int(run_id)), fetch="exec",
+    )
+    return res is not None
+
+
 def get_setting(key: str, default: Any = None) -> Any:
     row = _query("SELECT v FROM myth_settings WHERE k=%s", (key,), fetch="one")
     if not row:
