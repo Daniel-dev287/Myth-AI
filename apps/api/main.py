@@ -29,6 +29,7 @@ from datalab import sandbox as dl_sandbox
 from journal_rag import JournalStore
 from model_card import build_model_card
 from providers import PROVIDERS, get_provider, list_all_models
+from research import lineage as research_lineage
 from run_turn import run_turn
 from tool_executor import ToolRegistry
 from verification import build_verification
@@ -250,6 +251,33 @@ def _report_evidence(row: Dict[str, Any], df) -> Dict[str, Any]:
     return evidence
 
 
+def _lineage_version_for(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    try:
+        version = research_lineage.ensure_initial_version(row)
+        return version
+    except Exception:
+        logger.warning("Gagal menyiapkan versi dataset untuk lineage", exc_info=True)
+        return None
+
+
+def _lineage_version_public(version: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    return research_lineage.public_version(version)
+
+
+def _log_lineage(dataset_id: str, event_type: str, description: str, *,
+                 params: Optional[Dict[str, Any]] = None, source_run_type: Optional[str] = None,
+                 source_run_id: Optional[str] = None, rows_after: Optional[int] = None,
+                 cols_after: Optional[int] = None) -> None:
+    try:
+        research_lineage.log_operation(
+            dataset_id=dataset_id, event_type=event_type, description=description,
+            params=params or {}, source_run_type=source_run_type, source_run_id=source_run_id,
+            rows_after=rows_after, cols_after=cols_after,
+        )
+    except Exception:
+        logger.warning("Gagal mencatat lineage (%s)", event_type, exc_info=True)
+
+
 def _auto_figures(dataset_id: str, extra: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     figures: List[Dict[str, Any]] = []
     for fig in extra or []:
@@ -329,9 +357,15 @@ async def upload_dataset(file: UploadFile = File(...)) -> Dict[str, Any]:
     if not ok:
         out_path.unlink(missing_ok=True)
         raise HTTPException(status_code=503, detail="MySQL tidak tersedia untuk menyimpan metadata dataset.")
+    dataset_version = None
+    try:
+        dataset_row = myth_store.get_dataset(ds_id)
+        dataset_version = research_lineage.public_version(research_lineage.ensure_initial_version(dataset_row))
+    except Exception:
+        logger.warning("Gagal mencatat lineage upload dataset", exc_info=True)
     return {
         "id": ds_id, "name": filename, "rows": int(len(df)), "cols": int(len(df.columns)),
-        "profile": profile, "summary": summary,
+        "profile": profile, "summary": summary, "dataset_version": dataset_version,
     }
 
 
@@ -358,10 +392,15 @@ def dataset_detail(dataset_id: str) -> Dict[str, Any]:
         columns = list(df.columns)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Gagal memuat dataset: {exc}") from exc
+    current_version = None
+    try:
+        current_version = research_lineage.public_version(research_lineage.get_current_version(dataset_id))
+    except Exception:
+        pass
     return {
         "id": row["id"], "name": row["name"], "rows": row["rows"], "cols": row["cols"],
         "profile": row.get("profile") or {}, "summary": summary,
-        "columns": columns, "preview": preview,
+        "columns": columns, "preview": preview, "dataset_version": current_version,
     }
 
 
@@ -370,8 +409,27 @@ def delete_dataset(dataset_id: str) -> Dict[str, Any]:
     row = myth_store.get_dataset(dataset_id)
     if not row:
         raise HTTPException(status_code=404, detail="Dataset tidak ditemukan.")
+    paths = {str(row.get("path") or "")}
     try:
-        Path(row["path"]).unlink(missing_ok=True)
+        for version in myth_store.list_dataset_versions(dataset_id):
+            version_path = dl_config.abs_path(str(version.get("file_path") or ""))
+            paths.add(str(version_path))
+        del_dir = dl_config.DATA_DIR / "versions" / dataset_id
+        if del_dir.exists() and del_dir.is_dir():
+            for p in del_dir.iterdir():
+                paths.add(str(p))
+    except Exception:
+        pass
+    for path in paths:
+        if not path:
+            continue
+        try:
+            Path(path).unlink(missing_ok=True)
+        except Exception:
+            pass
+    myth_store.delete_dataset_lineage(dataset_id)
+    try:
+        myth_store.delete_repro_manifests(dataset_id)
     except Exception:
         pass
     myth_store.delete_dataset(dataset_id)
@@ -883,6 +941,16 @@ async def dataset_automl_evaluate(dataset_id: str, file: UploadFile = File(...))
         temp_path.unlink(missing_ok=True)
     evaluation["dataset_id"] = row["id"]
     evaluation["run_id_db"] = run.get("id")
+    _log_lineage(
+        row["id"], "evaluate",
+        f"Evaluasi data tambahan ({evaluation.get('n_rows_evaluated', 0)} baris) pada model tersimpan.",
+        params={
+            "filename": filename, "n_rows_uploaded": evaluation.get("n_rows_uploaded"),
+            "n_rows_evaluated": evaluation.get("n_rows_evaluated"),
+            "metrics": evaluation.get("metrics") or {},
+        },
+        source_run_type="evaluate", source_run_id=str(run.get("id") or ""),
+    )
     return evaluation
 
 
@@ -928,6 +996,16 @@ def dataset_sandbox(dataset_id: str, req: SandboxRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Sandbox gagal: {exc}") from exc
+    code_sha = hashlib.sha256(req.code.encode("utf-8")).hexdigest()
+    _log_lineage(
+        row["id"], "sandbox",
+        f"Eksekusi sandbox Python {'berhasil' if res.ok else 'gagal'}.",
+        params={
+            "code_sha256": code_sha, "ok": res.ok,
+            "elapsed": res.elapsed, "n_figures": len(res.figures or []),
+        },
+        source_run_type="sandbox",
+    )
     return {"ok": res.ok, "stdout": res.stdout, "error": res.error, "figures": res.figures, "elapsed": res.elapsed}
 
 
@@ -964,6 +1042,16 @@ def create_report(dataset_id: str, req: ReportRequest) -> Dict[str, Any]:
     )
     if not rid:
         raise HTTPException(status_code=503, detail="MySQL tidak tersedia untuk menyimpan laporan.")
+    try:
+        myth_store.replace_claims("report", str(rid), verification.get("claims") or [])
+    except Exception:
+        logger.warning("Gagal menyimpan klaim laporan", exc_info=True)
+    _log_lineage(
+        row["id"], "report",
+        f"Laporan dibuat: {result['title']}.",
+        params={"report_id": rid, "title": result["title"], "verification_level": verification.get("level")},
+        source_run_type="report", source_run_id=str(rid),
+    )
     return {
         "id": rid, "dataset_id": row["id"], "title": result["title"], "markdown": result["markdown"],
         "docx_path": result.get("docx_path", ""), "pdf_path": result.get("pdf_path", ""), "md_path": result.get("md_path", ""),
@@ -1115,6 +1203,52 @@ def research_delete_claim(claim_id: int) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail="Klaim tidak ditemukan.")
     myth_store.delete_claim(claim_id)
     return {"deleted": True, "id": claim_id}
+
+
+@app.get("/datasets/{dataset_id}/versions")
+def dataset_versions(dataset_id: str) -> Dict[str, Any]:
+    row = myth_store.get_dataset(dataset_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Dataset tidak ditemukan.")
+    research_lineage.ensure_initial_version(row)
+    current = myth_store.get_current_dataset_version(dataset_id)
+    versions = myth_store.list_dataset_versions(dataset_id)
+    return {
+        "dataset_id": dataset_id,
+        "current_version": research_lineage.public_version(current),
+        "versions": [research_lineage.public_version(v) for v in versions],
+    }
+
+
+@app.post("/datasets/{dataset_id}/versions/{version_id}/restore")
+def restore_dataset_version(dataset_id: str, version_id: int) -> Dict[str, Any]:
+    row = myth_store.get_dataset(dataset_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Dataset tidak ditemukan.")
+    try:
+        restored = research_lineage.restore_version(dataset_id, version_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not restored:
+        raise HTTPException(status_code=404, detail="Versi dataset tidak ditemukan.")
+    lineage = research_lineage.lineage_payload(dataset_id)
+    return {
+        "restored": True,
+        "dataset_id": dataset_id,
+        "current_version": lineage.get("current_version") if lineage else research_lineage.public_version(restored),
+        "lineage": lineage,
+    }
+
+
+@app.get("/datasets/{dataset_id}/lineage")
+def dataset_lineage(dataset_id: str) -> Dict[str, Any]:
+    row = myth_store.get_dataset(dataset_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Dataset tidak ditemukan.")
+    payload = research_lineage.lineage_payload(dataset_id)
+    if not payload:
+        raise HTTPException(status_code=404, detail="Dataset tidak ditemukan.")
+    return payload
 
 
 @app.get("/artifacts/{path:path}")

@@ -624,6 +624,134 @@ def update_claim_status(claim_id: int, status: str, confidence: Optional[float] 
     return res is not None
 
 
+def list_dataset_versions(dataset_id: str) -> list[dict[str, Any]]:
+    rows = _query(
+        "SELECT * FROM myth_dataset_versions WHERE dataset_id=%s ORDER BY version_number ASC",
+        (str(dataset_id),),
+    ) or []
+    out = []
+    for row in rows:
+        item = dict(row)
+        item["profile"] = _loads(item.pop("profile_json", None)) or {}
+        item["params"] = _loads(item.pop("params_json", None)) or {}
+        item["is_current"] = bool(item.get("is_current"))
+        out.append(item)
+    return out
+
+
+def get_dataset_version(version_id: int) -> Optional[dict[str, Any]]:
+    row = _query("SELECT * FROM myth_dataset_versions WHERE id=%s", (int(version_id),), fetch="one")
+    if not row:
+        return None
+    item = dict(row)
+    item["profile"] = _loads(item.pop("profile_json", None)) or {}
+    item["params"] = _loads(item.pop("params_json", None)) or {}
+    item["is_current"] = bool(item.get("is_current"))
+    return item
+
+
+def get_current_dataset_version(dataset_id: str) -> Optional[dict[str, Any]]:
+    row = _query(
+        "SELECT * FROM myth_dataset_versions WHERE dataset_id=%s AND is_current=1 ORDER BY version_number DESC LIMIT 1",
+        (str(dataset_id),), fetch="one",
+    )
+    if not row:
+        row = _query(
+            "SELECT * FROM myth_dataset_versions WHERE dataset_id=%s ORDER BY version_number DESC LIMIT 1",
+            (str(dataset_id),), fetch="one",
+        )
+    if not row:
+        return None
+    item = dict(row)
+    item["profile"] = _loads(item.pop("profile_json", None)) or {}
+    item["params"] = _loads(item.pop("params_json", None)) or {}
+    item["is_current"] = bool(item.get("is_current"))
+    return item
+
+
+def save_dataset_version(*, dataset_id: str, version_number: int, parent_version_id: Optional[int],
+                         file_path: str, sha256: str, rows: int, cols: int,
+                         profile: dict[str, Any], change_type: str, change_summary: str = "",
+                         params: Optional[dict[str, Any]] = None, source_run_type: Optional[str] = None,
+                         source_run_id: Optional[str] = None, is_current: bool = True) -> Optional[int]:
+    return _query(
+        """INSERT INTO myth_dataset_versions
+           (dataset_id, version_number, parent_version_id, file_path, sha256, `rows`, `cols`,
+            profile_json, change_type, change_summary, params_json, source_run_type, source_run_id, is_current)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+        (dataset_id, int(version_number), parent_version_id, file_path, sha256, int(rows), int(cols),
+         _dumps(profile), change_type, change_summary or "", _dumps(params or {}),
+         source_run_type, source_run_id, 1 if is_current else 0), fetch="exec",
+    )
+
+
+def set_current_dataset_version(dataset_id: str, version_id: int) -> bool:
+    version = get_dataset_version(version_id)
+    if not version or version.get("dataset_id") != dataset_id:
+        return False
+    _query("UPDATE myth_dataset_versions SET is_current=0 WHERE dataset_id=%s", (dataset_id,), fetch="exec")
+    _query(
+        "UPDATE myth_dataset_versions SET is_current=1 WHERE id=%s AND dataset_id=%s",
+        (int(version_id), dataset_id), fetch="exec",
+    )
+    _query(
+        """UPDATE myth_datasets SET path=%s, sha256=%s, `rows`=%s, `cols`=%s, profile_json=%s,
+           current_version_id=%s WHERE id=%s""",
+        (version["file_path"], version["sha256"], int(version["rows"]), int(version["cols"]),
+         _dumps(version.get("profile") or {}), int(version_id), dataset_id), fetch="exec",
+    )
+    return True
+
+
+def set_dataset_lineage_pointers(dataset_id: str, *, current_version_id: Optional[int] = None,
+                                 original_version_id: Optional[int] = None) -> bool:
+    sets, params = [], []
+    if current_version_id is not None:
+        sets.append("current_version_id=%s")
+        params.append(int(current_version_id))
+    if original_version_id is not None:
+        sets.append("original_version_id=%s")
+        params.append(int(original_version_id))
+    if not sets:
+        return True
+    params.append(dataset_id)
+    return _query(f"UPDATE myth_datasets SET {', '.join(sets)} WHERE id=%s", tuple(params), fetch="exec") is not None
+
+
+def delete_dataset_lineage(dataset_id: str) -> bool:
+    _query("DELETE FROM myth_lineage_events WHERE dataset_id=%s", (dataset_id,), fetch="exec")
+    res = _query("DELETE FROM myth_dataset_versions WHERE dataset_id=%s", (dataset_id,), fetch="exec")
+    return res is not None
+
+
+def save_lineage_event(*, dataset_id: str, event_type: str, description: str = "",
+                       version_id: Optional[int] = None, parent_version_id: Optional[int] = None,
+                       params: Optional[dict[str, Any]] = None, rows_before: Optional[int] = None,
+                       rows_after: Optional[int] = None, cols_before: Optional[int] = None,
+                       cols_after: Optional[int] = None, source_run_type: Optional[str] = None,
+                       source_run_id: Optional[str] = None) -> Optional[int]:
+    return _query(
+        """INSERT INTO myth_lineage_events
+           (dataset_id, version_id, parent_version_id, event_type, description, params_json,
+            rows_before, rows_after, cols_before, cols_after, source_run_type, source_run_id)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+        (dataset_id, version_id, parent_version_id, event_type, description, _dumps(params or {}),
+         rows_before, rows_after, cols_before, cols_after, source_run_type, source_run_id), fetch="exec",
+    )
+
+
+def list_lineage_events(dataset_id: str) -> list[dict[str, Any]]:
+    rows = _query(
+        "SELECT * FROM myth_lineage_events WHERE dataset_id=%s ORDER BY id ASC", (str(dataset_id),),
+    ) or []
+    out = []
+    for row in rows:
+        item = dict(row)
+        item["params"] = _loads(item.pop("params_json", None)) or {}
+        out.append(item)
+    return out
+
+
 def get_setting(key: str, default: Any = None) -> Any:
     row = _query("SELECT v FROM myth_settings WHERE k=%s", (key,), fetch="one")
     if not row:
