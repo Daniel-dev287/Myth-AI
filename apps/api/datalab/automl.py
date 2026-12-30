@@ -16,6 +16,7 @@ import uuid
 import warnings
 from typing import Any
 
+import joblib
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -622,12 +623,19 @@ def _run_automl_core(
         raise ValueError("Tidak ada kolom fitur yang tersisa setelah kolom target/ID diabaikan.")
 
     detected_dates = set(detect_column_types(X).get("datetime", []))
+    datetime_columns: list[str] = []
+    categorical_columns: list[str] = []
+    numeric_columns: list[str] = []
     for col in list(X.columns):
         if col in detected_dates or pd.api.types.is_datetime64_any_dtype(X[col]):
+            datetime_columns.append(str(col))
             parsed = pd.to_datetime(X[col], errors="coerce", format="mixed")
             X[col] = (parsed - pd.Timestamp("1970-01-01")) / pd.Timedelta(seconds=1)
         elif not (pd.api.types.is_numeric_dtype(X[col]) or pd.api.types.is_bool_dtype(X[col])):
+            categorical_columns.append(str(col))
             X[col] = X[col].astype(object).where(X[col].notna(), "Tidak diketahui").astype(str)
+        else:
+            numeric_columns.append(str(col))
     X = X.reset_index(drop=True)
     y = y.reset_index(drop=True)
 
@@ -836,6 +844,26 @@ def _run_automl_core(
     out_dir.mkdir(parents=True, exist_ok=True)
     run_id = uuid.uuid4().hex[:8]
 
+    model_metadata: dict[str, Any] = {
+        "target": str(target),
+        "task": resolved_task,
+        "best_model": str(best_name),
+        "classes": [str(c) for c in classes],
+        "feature_columns": [str(c) for c in X.columns],
+        "datetime_columns": datetime_columns,
+        "categorical_columns": categorical_columns,
+        "numeric_columns": numeric_columns,
+        "time_column": resolved_time_col,
+        "forecast": forecast_meta if resolved_task == "time_series_forecast" else None,
+    }
+    model_artifact: str | None = None
+    try:
+        model_path = out_dir / f"{run_id}_model.joblib"
+        joblib.dump(best_pipe, model_path)
+        model_artifact = config.rel(model_path)
+    except Exception as exc:
+        notes.append(f"Model terpilih gagal disimpan untuk evaluasi data tambahan: {type(exc).__name__}.")
+
     if importance:
         fig, ax = plt.subplots(figsize=(8, max(2.8, 0.36 * len(importance) + 1.2)))
         items = list(reversed(importance))
@@ -1018,4 +1046,139 @@ def _run_automl_core(
         "cleaning": cleaning,
         "algorithm_choice": choice,
         "forecasting": forecast_meta,
+        "model_artifact": model_artifact,
+        "model_metadata": model_metadata,
+    })
+
+
+def _prepare_extra_features(df: pd.DataFrame, metadata: dict[str, Any]) -> pd.DataFrame:
+    feature_columns = [str(c) for c in (metadata.get("feature_columns") or [])]
+    if not feature_columns:
+        raise ValueError("Metadata fitur model tidak lengkap; latih ulang model terlebih dahulu.")
+    missing = [c for c in feature_columns if c not in df.columns]
+    if missing:
+        raise ValueError(
+            "Data tambahan tidak memiliki kolom fitur yang dibutuhkan model: " + ", ".join(missing[:12])
+        )
+    X = df[feature_columns].copy()
+    datetime_cols = set(metadata.get("datetime_columns") or [])
+    categorical_cols = set(metadata.get("categorical_columns") or [])
+    numeric_cols = set(metadata.get("numeric_columns") or [])
+    for col in feature_columns:
+        if col in datetime_cols:
+            parsed = pd.to_datetime(X[col], errors="coerce", format="mixed")
+            X[col] = (parsed - pd.Timestamp("1970-01-01")) / pd.Timedelta(seconds=1)
+        elif col in categorical_cols:
+            X[col] = X[col].astype(object).where(X[col].notna(), "Tidak diketahui").astype(str)
+        elif col in numeric_cols:
+            X[col] = pd.to_numeric(X[col], errors="coerce")
+    return X.reset_index(drop=True)
+
+
+def evaluate_additional_data(df_extra: pd.DataFrame, result: dict[str, Any]) -> dict[str, Any]:
+    """Evaluasi model terbaik tersimpan pada data tambahan berlabel."""
+    if df_extra is None or len(df_extra) == 0:
+        raise ValueError("Data tambahan kosong.")
+    metadata = result.get("model_metadata") or {}
+    artifact = result.get("model_artifact")
+    if not artifact:
+        raise ValueError(
+            "Model untuk hasil latih ini belum tersimpan. Latih ulang model Auto-ML sekali lagi, "
+            "lalu jalankan evaluasi data tambahan."
+        )
+    model_path = config.abs_path(str(artifact))
+    if not model_path.exists():
+        raise ValueError("File model tersimpan tidak ditemukan. Latih ulang model Auto-ML.")
+    try:
+        pipe = joblib.load(model_path)
+    except Exception as exc:
+        raise ValueError(f"Gagal memuat model tersimpan: {type(exc).__name__}: {str(exc)[:160]}") from exc
+
+    task = metrics_mod.normalize_task(str(metadata.get("task") or result.get("task") or "classification"))
+    target = str(metadata.get("target") or result.get("target") or "")
+    if not target:
+        raise ValueError("Metadata target model tidak ditemukan; latih ulang model.")
+    if target not in df_extra.columns:
+        raise ValueError(
+            f"Data tambahan wajib memiliki kolom target '{target}' agar akurasi dan metrik dapat dihitung."
+        )
+
+    n_uploaded = int(len(df_extra))
+    notes: list[str] = []
+    if task == "time_series_forecast":
+        forecast_meta = metadata.get("forecast") or result.get("forecasting") or {}
+        time_col = metadata.get("time_column") or forecast_meta.get("time_column")
+        if not time_col:
+            raise ValueError("Metadata kolom waktu model tidak ditemukan; latih ulang model.")
+        horizon = int(forecast_meta.get("forecast_horizon") or 1)
+        lags = forecast_meta.get("lags")
+        X_extra, y_series, _times, extra_meta = forecasting.build_supervised(
+            df_extra, target, str(time_col), horizon=horizon,
+            lags=int(lags) if lags else None,
+        )
+        X_extra = _prepare_extra_features(pd.DataFrame(X_extra), metadata)
+        y_eval: np.ndarray = y_series.to_numpy(dtype=float)
+        notes.append(
+            f"Peramalan dievaluasi pada {len(y_eval)} baris supervised dengan horizon {horizon} "
+            f"dan {extra_meta.get('lags')} lag (baris awal dipakai sebagai histori)."
+        )
+    else:
+        work = df_extra.copy()
+        work = work.dropna(subset=[target])
+        if task in ("classification", "ordinal_classification"):
+            y_eval = work[target].astype(str).to_numpy()
+        else:
+            y_num = pd.to_numeric(work[target], errors="coerce")
+            valid = y_num.notna().to_numpy()
+            work = work.loc[valid].copy()
+            y_eval = y_num.loc[valid].to_numpy(dtype=float)
+        if len(work) == 0:
+            raise ValueError("Tidak ada baris data tambahan dengan target valid untuk dievaluasi.")
+        X_extra = _prepare_extra_features(work.reset_index(drop=True), metadata)
+
+    y_eval = np.asarray(y_eval)
+    pred, proba = _predict_with_proba(pipe, X_extra, task)
+    pred_arr = np.asarray(pred)
+    if task in ("classification", "ordinal_classification"):
+        pred_arr = pred_arr.astype(str)
+        y_eval = y_eval.astype(str)
+
+    classes = [str(c) for c in (metadata.get("classes") or result.get("classes") or [])]
+    metrics = metrics_mod.compute_metrics(
+        task, y_eval, pred_arr, proba=proba, classes=classes or None,
+        class_order=classes or None,
+    )
+
+    model_diag: dict[str, Any] | None = None
+    if task in ("classification", "ordinal_classification"):
+        observed = sorted(set(y_eval.tolist()) | set(pred_arr.tolist()))
+        diag_classes = list(classes)
+        for label in observed:
+            if label not in diag_classes:
+                diag_classes.append(label)
+        unknown = [label for label in observed if label not in classes] if classes else []
+        if unknown:
+            notes.append("Kelas pada data tambahan belum pernah dilihat saat latih: " + ", ".join(unknown[:10]) + ".")
+        model_diag = diagnostics.build_model_diagnostics(
+            task=task, y_true=y_eval, y_pred=pred_arr, y_proba=proba,
+            classes=diag_classes or None,
+            class_order=diag_classes if task == "ordinal_classification" else None,
+        )
+
+    return _to_py({
+        "target": target,
+        "task": task,
+        "task_label": problem_types.task_label(task),
+        "model": str(metadata.get("best_model") or result.get("best_model") or ""),
+        "n_rows_uploaded": n_uploaded,
+        "n_rows_evaluated": int(len(y_eval)),
+        "n_rows_dropped": int(max(0, n_uploaded - len(y_eval))),
+        "metrics": metrics,
+        "classes": classes,
+        "per_class": model_diag.get("per_class") if model_diag else None,
+        "confusion_matrix": model_diag.get("confusion_matrix") if model_diag else None,
+        "adjacent_accuracy": model_diag.get("adjacent_accuracy") if model_diag else None,
+        "probabilities": model_diag.get("probabilities") if model_diag else None,
+        "warnings": model_diag.get("warnings", []) if model_diag else [],
+        "notes": notes,
     })

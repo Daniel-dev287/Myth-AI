@@ -894,6 +894,57 @@
         }
       }
     },
+    "/datasets/{dataset_id}/automl/evaluate": {
+      "post": {
+        "summary": "Dataset Automl Evaluate",
+        "operationId": "dataset_automl_evaluate_datasets__dataset_id__automl_evaluate_post",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_dataset_automl_evaluate_datasets__dataset_id__automl_evaluate_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dataset Automl Evaluate Datasets  Dataset Id  Automl Evaluate Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/datasets/{dataset_id}/refinery": {
       "post": {
         "summary": "Dataset Refinery",
@@ -1422,6 +1473,21 @@
           "target"
         ],
         "title": "AutoMLRequest"
+      },
+      "Body_dataset_automl_evaluate_datasets__dataset_id__automl_evaluate_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_dataset_automl_evaluate_datasets__dataset_id__automl_evaluate_post"
       },
       "Body_upload_dataset_datasets_post": {
         "properties": {

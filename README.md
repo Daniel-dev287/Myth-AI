@@ -42,7 +42,7 @@ myth-ai/
 Buka `http://<IP-laptop>:3000`. Semua panggilan browser memakai `/api/...` yang diproksikan server Next.js ke FastAPI (`API_INTERNAL_URL`, default `http://127.0.0.1:8000`) sehingga API tidak perlu diekspos ke LAN.
 
 - **Myth Chat** — pilih model 9Router, dataset aktif opsional, riwayat percakapan tersimpan di MySQL (bisa diganti judul & dihapus), tampilan tool call, artefak, sitasi jurnal, dan badge verifikasi angka.
-- **Data Lab** — unggah/pilih dataset, profil & kualitas data, grafik otomatis, Auto-ML (rekomendasi jenis masalah + pilihan eksplisit, CV mean±std vs test final + CI, diagnostik statistik, perbandingan model, feature importance, model card), Olah Data (pembersihan, CSV bersih, tokenisasi/TF-IDF, insight), sandbox Python, dan pembuat laporan (draf otomatis, mode Tulis/Pratinjau Markdown, unduh PDF/DOCX/MD). Deep link: `?tab=datalab&sub=automl|refinery|grafik|sandbox|laporan|ringkasan`.
+- **Data Lab** — unggah/pilih dataset, profil & kualitas data, grafik otomatis, Auto-ML (rekomendasi jenis masalah + pilihan eksplisit, CV mean±std vs test final + CI, diagnostik statistik, perbandingan model, feature importance, model card, confusion matrix + metrik per kelas/recall, serta **evaluasi data tambahan** pada model tersimpan untuk menghitung akurasi, recall, F1, confusion matrix, dan metrik lain tanpa melatih ulang), Olah Data (pembersihan, CSV bersih, tokenisasi/TF-IDF, insight), sandbox Python, dan pembuat laporan (draf otomatis, mode Tulis/Pratinjau Markdown, unduh PDF/DOCX/MD). Deep link: `?tab=datalab&sub=automl|refinery|grafik|sandbox|laporan|ringkasan`.
 
 ### Metodologi Auto-ML (Tahap 2)
 
@@ -153,7 +153,8 @@ Hentikan stack: `docker compose down` (data tetap aman di volume/bind mount).
 - `POST /datasets`, `GET /datasets`, `GET /datasets/{id}`, `DELETE /datasets/{id}` — upload/profil dataset CSV/Excel.
 - `POST /datasets/{id}/charts` — grafik otomatis sesuai tema.
 - `GET /datasets/{id}/automl/recommendation?target=...` — rekomendasi jenis masalah + kolom waktu + algoritma tersedia.
-- `POST /datasets/{id}/automl`, `GET /datasets/{id}/automl/latest` — Auto-ML dengan parameter `task`, `validation_strategy`, `cv_folds`, `cv_repeats`, `time_column`, `forecast_horizon`, `class_order`, `confidence_level`, `bootstrap_iterations`, `purge_gap` + model card.
+- `POST /datasets/{id}/automl`, `GET /datasets/{id}/automl/latest` — Auto-ML dengan parameter `task`, `validation_strategy`, `cv_folds`, `cv_repeats`, `time_column`, `forecast_horizon`, `class_order`, `confidence_level`, `bootstrap_iterations`, `purge_gap` + model card. Hasil menyimpan model terbaik (`model_artifact`) untuk evaluasi data tambahan.
+- `POST /datasets/{id}/automl/evaluate` — unggah file data tambahan berlabel (wajib memuat kolom target) → evaluasi model terbaik tersimpan tanpa melatih ulang: akurasi, recall/precision/F1 macro, metrik per kelas, confusion matrix, metrik regresi/count/ordinal/time series.
 - `POST /datasets/{id}/refinery`, `GET /datasets/{id}/refinery/latest` — Olah Data (pembersihan, CSV bersih, tokenisasi, feature importance, insight).
 - `POST /datasets/{id}/sandbox` — jalankan kode Python dalam bubblewrap tanpa jaringan.
 - `POST /datasets/{id}/reports` — buat laporan `{title, markdown}` → DOCX/PDF/MD + verifikasi klaim + lampiran grafik.

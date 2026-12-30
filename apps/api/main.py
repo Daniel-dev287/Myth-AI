@@ -85,7 +85,10 @@ async def internal_token_middleware(request: Request, call_next):
                 length = int(raw_length)
             except ValueError:
                 return JSONResponse(status_code=400, content={"detail": "Content-Length tidak valid."})
-            is_upload = request.url.path in ("/datasets", "/rag/journals")
+            is_upload = (
+                request.url.path in ("/datasets", "/rag/journals")
+                or request.url.path.endswith("/automl/evaluate")
+            )
             limit = settings.max_upload_mb * 1024 * 1024 if is_upload else settings.max_json_body_bytes
             if is_upload:
                 limit += 2 * 1024 * 1024
@@ -738,6 +741,43 @@ def dataset_automl_latest(dataset_id: str) -> Dict[str, Any]:
     if "model_card" not in result:
         result["model_card"] = build_model_card(result)
     return {"run_id": run.get("id"), "target": run.get("target"), "task": run.get("task"), "created_at": str(run.get("created_at") or ""), "result": result}
+
+
+@app.post("/datasets/{dataset_id}/automl/evaluate")
+async def dataset_automl_evaluate(dataset_id: str, file: UploadFile = File(...)) -> Dict[str, Any]:
+    row = myth_store.get_dataset(str(dataset_id or "").strip())
+    if not row:
+        raise HTTPException(status_code=404, detail="Dataset tidak ditemukan.")
+    run = myth_store.latest_ml_run(row["id"])
+    if not run or not isinstance(run.get("results"), dict):
+        raise HTTPException(status_code=400, detail="Belum ada hasil Auto-ML. Latih model terlebih dahulu.")
+    result = run["results"]
+    filename = file.filename or "data_tambahan.csv"
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_DATA_EXT:
+        raise HTTPException(status_code=400, detail=f"Format file tidak didukung: {ext}")
+    temp_path, _sha, _size = await _save_upload_stream(file, dl_config.DATA_DIR / "extra")
+    read_path = temp_path.with_name(temp_path.name + ext)
+    try:
+        temp_path.replace(read_path)
+        _validate_upload_magic(read_path, ext)
+        try:
+            extra_df = data_utils.read_dataframe(read_path)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Gagal membaca data tambahan: {exc}") from exc
+        try:
+            evaluation = dl_automl.evaluate_additional_data(extra_df, result)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("Evaluasi data tambahan gagal")
+            raise HTTPException(status_code=500, detail=f"Evaluasi data tambahan gagal: {exc}") from exc
+    finally:
+        read_path.unlink(missing_ok=True)
+        temp_path.unlink(missing_ok=True)
+    evaluation["dataset_id"] = row["id"]
+    evaluation["run_id_db"] = run.get("id")
+    return evaluation
 
 
 @app.post("/datasets/{dataset_id}/refinery")

@@ -78,10 +78,12 @@ export type MLDataDiagnostics = {
   };
   warnings?: string[];
 };
+export type MLConfusionMatrix = { labels: string[]; matrix: number[][] };
 export type MLModelDiagnostics = {
   warnings?: string[];
   assumptions?: Record<string, unknown>;
   per_class?: { class: string; precision?: number | null; recall?: number | null; f1?: number | null; support?: number }[];
+  confusion_matrix?: MLConfusionMatrix | null;
   adjacent_accuracy?: number | null;
   residuals?: Record<string, number | null>;
   prediction_interval?: Record<string, unknown>;
@@ -118,6 +120,17 @@ export type MLResult = {
     narrative: string; limitations: string[];
   };
   run_id_db?: number;
+};
+export type MLEvaluationResult = {
+  dataset_id?: string; run_id_db?: number;
+  target: string; task: string; task_label?: string; model: string;
+  n_rows_uploaded: number; n_rows_evaluated: number; n_rows_dropped: number;
+  metrics: MLModelMetrics; classes: string[];
+  per_class?: MLModelDiagnostics["per_class"] | null;
+  confusion_matrix?: MLConfusionMatrix | null;
+  adjacent_accuracy?: number | null;
+  probabilities?: Record<string, number | null> | null;
+  warnings?: string[]; notes?: string[];
 };
 export type LatestML = { run_id?: number; target?: string; task?: string; created_at?: string; result: MLResult | null };
 export type RefineryResult = {

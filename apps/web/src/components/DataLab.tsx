@@ -9,8 +9,8 @@ import ReportCard from "./ReportCard";
 import { EmptyState, ErrorBanner, Notice, SectionCard, Spinner, StatCard } from "./ui";
 import {
   api, artifactUrl, BTN_DANGER, BTN_PRIMARY, BTN_SECONDARY, CARD, formatDate, formatNumber, INPUT, LABEL, postJson,
-  type ChartItem, type DatasetDetail, type DatasetItem, type LatestML, type LatestRefinery, type MLModelResult,
-  type MLRecommendation, type MLResult, type RefineryResult, type ReportItem, type SandboxOutput,
+  type ChartItem, type DatasetDetail, type DatasetItem, type LatestML, type LatestRefinery, type MLEvaluationResult,
+  type MLModelResult, type MLRecommendation, type MLResult, type RefineryResult, type ReportItem, type SandboxOutput,
 } from "@/lib/api";
 
 type SubTab = "ringkasan" | "grafik" | "automl" | "refinery" | "sandbox" | "laporan";
@@ -88,6 +88,44 @@ function modelCvValue(metrics: MLModelResult, key: string): { mean: number | nul
     mean: num(cvMean) ?? num(metrics[key]),
     std: num(cvStd),
   };
+}
+
+function ConfusionMatrixTable({ labels, matrix }: { labels: string[]; matrix: number[][] }) {
+  const max = Math.max(1, ...matrix.flat());
+  return (
+    <div className="overflow-x-auto">
+      <table className="min-w-max border-separate border-spacing-1 text-xs">
+        <thead>
+          <tr className="text-slate-400">
+            <th className="px-2 py-1 text-left font-medium">Aktual \ Prediksi</th>
+            {labels.map((label) => (
+              <th key={label} className="px-2 py-1 text-center font-medium text-slate-300">{label}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {matrix.map((row, i) => (
+            <tr key={labels[i] ?? i}>
+              <th className="px-2 py-1 text-left font-medium text-slate-300">{labels[i]}</th>
+              {row.map((value, j) => {
+                const ratio = Number(value) / max;
+                const alpha = value > 0 ? 0.12 + ratio * 0.5 : 0.02;
+                return (
+                  <td
+                    key={`${i}-${j}`}
+                    className="min-w-[48px] rounded-md border border-white/10 px-2 py-1.5 text-center font-mono text-slate-100"
+                    style={{ backgroundColor: `rgba(34, 211, 238, ${alpha.toFixed(3)})` }}
+                  >
+                    {formatNumber(value)}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 function diagnosticHighlights(ml: MLResult): { label: string; value: string }[] {
@@ -331,6 +369,10 @@ export default function DataLab() {
   const [mlAlgos, setMlAlgos] = useState("");
   const [mlRunning, setMlRunning] = useState(false);
   const [mlError, setMlError] = useState("");
+  const [evalFile, setEvalFile] = useState<File | null>(null);
+  const [evalRunning, setEvalRunning] = useState(false);
+  const [evalResult, setEvalResult] = useState<MLEvaluationResult | null>(null);
+  const [evalError, setEvalError] = useState("");
 
   const [refinery, setRefinery] = useState<LatestRefinery | null>(null);
   const [refTarget, setRefTarget] = useState("");
@@ -421,6 +463,9 @@ export default function DataLab() {
     setSandboxOut(null);
     setSandboxError("");
     setMlError("");
+    setEvalFile(null);
+    setEvalResult(null);
+    setEvalError("");
     setRefError("");
     setReportError("");
     (async () => {
@@ -540,6 +585,8 @@ export default function DataLab() {
     }
     setMlRunning(true);
     setMlError("");
+    setEvalResult(null);
+    setEvalError("");
     try {
       const algorithms = mlAlgos.trim() ? mlAlgos.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
       const classOrder = mlTask === "ordinal_classification" && mlClassOrder.trim()
@@ -566,6 +613,22 @@ export default function DataLab() {
       setMlError(e instanceof Error ? e.message : "Auto-ML gagal");
     } finally {
       setMlRunning(false);
+    }
+  };
+
+  const runEvaluateAdditional = async () => {
+    if (!selectedId || !evalFile) return;
+    setEvalRunning(true);
+    setEvalError("");
+    try {
+      const fd = new FormData();
+      fd.append("file", evalFile);
+      const result = await api<MLEvaluationResult>(`/datasets/${selectedId}/automl/evaluate`, { method: "POST", body: fd });
+      setEvalResult(result);
+    } catch (e) {
+      setEvalError(e instanceof Error ? e.message : "Evaluasi data tambahan gagal");
+    } finally {
+      setEvalRunning(false);
     }
   };
 
@@ -1201,6 +1264,15 @@ export default function DataLab() {
                         </table>
                       </div>
                     )}
+                    {mlResult.diagnostics?.model?.confusion_matrix?.labels?.length ? (
+                      <div className="mt-4">
+                        <p className="mb-2 text-xs font-semibold text-slate-300">Confusion matrix (data uji)</p>
+                        <ConfusionMatrixTable
+                          labels={mlResult.diagnostics.model.confusion_matrix.labels}
+                          matrix={mlResult.diagnostics.model.confusion_matrix.matrix}
+                        />
+                      </div>
+                    ) : null}
                     {mlResult.uncertainty?.note && (
                       <p className="mt-3 text-[11px] text-slate-500">{mlResult.uncertainty.note}</p>
                     )}
@@ -1221,6 +1293,137 @@ export default function DataLab() {
                       </div>
                     </SectionCard>
                   )}
+
+                  <SectionCard
+                    title="Evaluasi Data Tambahan"
+                    subtitle="Uji model terbaik pada data baru berlabel tanpa melatih ulang; tampilkan akurasi, recall, F1, confusion matrix, dan metrik lain"
+                  >
+                    <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+                      <div>
+                        <label className={LABEL} htmlFor="ml-eval-file">
+                          File data tambahan (wajib memuat kolom target <span className="text-slate-200">{mlResult.target}</span>)
+                        </label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className={`${BTN_SECONDARY} cursor-pointer`}>
+                            <Upload className="h-4 w-4" aria-hidden /> Pilih File
+                            <input
+                              id="ml-eval-file"
+                              type="file"
+                              accept=".csv,.tsv,.txt,.xlsx,.xlsm"
+                              className="hidden"
+                              onChange={(e) => {
+                                setEvalFile(e.target.files?.[0] || null);
+                                setEvalError("");
+                                setEvalResult(null);
+                              }}
+                            />
+                          </label>
+                          <span className="truncate text-xs text-slate-400">{evalFile ? evalFile.name : "Belum ada file dipilih"}</span>
+                        </div>
+                        <p className="mt-2 text-[11px] text-slate-500">
+                          Model: {mlResult.best_model} · {mlResult.task_label || taskLabel(mlResult.task)} · target {mlResult.target}. Kolom fitur harus sama dengan data latih; kolom tambahan diabaikan.
+                        </p>
+                      </div>
+                      <button type="button" onClick={() => void runEvaluateAdditional()} disabled={evalRunning || !evalFile} className={BTN_PRIMARY}>
+                        {evalRunning ? <RefreshCw className="h-4 w-4 animate-spin" aria-hidden /> : <BarChart3 className="h-4 w-4" aria-hidden />}
+                        {evalRunning ? "Mengevaluasi..." : "Evaluasi Data Tambahan"}
+                      </button>
+                    </div>
+                    {evalError && <div className="mt-3"><ErrorBanner message={evalError} onClose={() => setEvalError("")} /></div>}
+                    {evalResult && (
+                      <div className="mt-4 space-y-4">
+                        <p className="text-xs text-slate-400">
+                          {evalResult.n_rows_evaluated} baris dievaluasi dari {evalResult.n_rows_uploaded} baris diunggah
+                          {evalResult.n_rows_dropped > 0 ? ` (${evalResult.n_rows_dropped} baris tanpa target valid/awal histori tidak dihitung)` : ""}
+                          {" "}· model {evalResult.model} · {evalResult.task_label || taskLabel(evalResult.task)}
+                        </p>
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                          {(evalResult.task === "classification" || evalResult.task === "ordinal_classification") && (
+                            <StatCard label="Akurasi" value={formatNumber(evalResult.metrics.accuracy)} />
+                          )}
+                          {evalResult.task === "classification" && (
+                            <>
+                              <StatCard label="Recall (macro)" value={formatNumber(evalResult.metrics.recall_macro)} />
+                              <StatCard label="Presisi (macro)" value={formatNumber(evalResult.metrics.precision_macro)} />
+                              <StatCard label="F1-macro" value={formatNumber(evalResult.metrics.f1_macro)} />
+                              <StatCard label="F1-weighted" value={formatNumber(evalResult.metrics.f1_weighted)} />
+                            </>
+                          )}
+                          {evalResult.task === "ordinal_classification" && (
+                            <>
+                              <StatCard label="QWK" value={formatNumber(evalResult.metrics.qwk)} />
+                              <StatCard label="MAE ordinal" value={formatNumber(evalResult.metrics.mae)} />
+                              <StatCard label="Adjacent accuracy" value={formatNumber(evalResult.adjacent_accuracy)} />
+                            </>
+                          )}
+                          {(evalResult.task === "regression" || evalResult.task === "time_series_forecast") && (
+                            <>
+                              <StatCard label="R²" value={formatNumber(evalResult.metrics.r2)} />
+                              <StatCard label="RMSE" value={formatNumber(evalResult.metrics.rmse)} />
+                              <StatCard label="MAE" value={formatNumber(evalResult.metrics.mae)} />
+                              {evalResult.metrics.mape_pct != null && (
+                                <StatCard label="MAPE" value={`${formatNumber(evalResult.metrics.mape_pct, 2)}%`} />
+                              )}
+                            </>
+                          )}
+                          {evalResult.task === "count_prediction" && (
+                            <>
+                              <StatCard label="RMSE" value={formatNumber(evalResult.metrics.rmse)} />
+                              <StatCard label="MAE" value={formatNumber(evalResult.metrics.mae)} />
+                              <StatCard label="R²" value={formatNumber(evalResult.metrics.r2)} />
+                              <StatCard label="Poisson deviance" value={formatNumber(evalResult.metrics.poisson_deviance)} />
+                            </>
+                          )}
+                        </div>
+                        {evalResult.confusion_matrix?.labels?.length ? (
+                          <div>
+                            <p className="mb-2 text-xs font-semibold text-slate-300">Confusion matrix (data tambahan)</p>
+                            <ConfusionMatrixTable
+                              labels={evalResult.confusion_matrix.labels}
+                              matrix={evalResult.confusion_matrix.matrix}
+                            />
+                          </div>
+                        ) : null}
+                        {(evalResult.per_class?.length || 0) > 0 && (
+                          <div className="overflow-x-auto">
+                            <p className="mb-2 text-xs font-semibold text-slate-300">Metrik per kelas (data tambahan)</p>
+                            <table className="w-full min-w-[380px] text-left text-xs">
+                              <thead className="text-slate-400">
+                                <tr className="border-b border-slate-800">
+                                  <th className="py-2 pr-3 font-medium">Kelas</th>
+                                  <th className="py-2 pr-3 font-medium">Presisi</th>
+                                  <th className="py-2 pr-3 font-medium">Recall</th>
+                                  <th className="py-2 pr-3 font-medium">F1</th>
+                                  <th className="py-2 font-medium">Support</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {(evalResult.per_class || []).slice(0, 20).map((row) => (
+                                  <tr key={row.class} className="border-b border-slate-800/60 text-slate-300">
+                                    <td className="py-2 pr-3 font-medium text-slate-100">{row.class}</td>
+                                    <td className="py-2 pr-3">{formatNumber(row.precision)}</td>
+                                    <td className="py-2 pr-3">{formatNumber(row.recall)}</td>
+                                    <td className="py-2 pr-3">{formatNumber(row.f1)}</td>
+                                    <td className="py-2">{formatNumber(row.support)}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                        {evalResult.warnings && evalResult.warnings.length > 0 && (
+                          <ul className="space-y-1 text-xs text-amber-200">
+                            {evalResult.warnings.map((w, i) => <li key={i}>• {w}</li>)}
+                          </ul>
+                        )}
+                        {evalResult.notes && evalResult.notes.length > 0 && (
+                          <ul className="space-y-1 text-xs text-slate-400">
+                            {evalResult.notes.map((n, i) => <li key={i}>• {n}</li>)}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                  </SectionCard>
                 </>
               )}
             </div>

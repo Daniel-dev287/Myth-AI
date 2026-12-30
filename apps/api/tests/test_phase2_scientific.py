@@ -326,3 +326,87 @@ def test_api_recommendation_and_new_automl_payload(tmp_env):
         assert bad_task.status_code == 400
     finally:
         client.delete(f"/datasets/{ds_id}")
+
+
+def test_evaluate_additional_data_with_saved_model(tmp_env):
+    df = _classification_df(100)
+    res = automl.run_automl(
+        df, "puas", task="classification", dataset_id="ds-eval",
+        cv_folds=3, bootstrap_iterations=20, algorithms=["Logistic Regression"],
+    )
+    assert res["model_artifact"]
+    assert config.abs_path(res["model_artifact"]).exists()
+    assert res["model_metadata"]["feature_columns"] == ["x1", "x2", "kota"]
+
+    extra = _classification_df(40)
+    evaluation = automl.evaluate_additional_data(extra, res)
+    assert evaluation["n_rows_uploaded"] == 40
+    assert evaluation["n_rows_evaluated"] == 40
+    assert evaluation["metrics"]["accuracy"] is not None
+    assert evaluation["metrics"]["recall_macro"] is not None
+    assert evaluation["metrics"]["f1_macro"] is not None
+    cm = evaluation["confusion_matrix"]
+    assert cm["labels"]
+    assert sum(sum(row) for row in cm["matrix"]) == 40
+    assert {row["class"] for row in evaluation["per_class"]} >= {"Ya", "Tidak"}
+
+    with pytest.raises(ValueError, match="target"):
+        automl.evaluate_additional_data(extra.drop(columns=["puas"]), res)
+    with pytest.raises(ValueError, match="fitur"):
+        automl.evaluate_additional_data(extra.drop(columns=["x2"]), res)
+
+    reg = automl.run_automl(
+        _regression_df(60), "harga", task="regression", dataset_id="ds-eval-reg",
+        cv_folds=3, bootstrap_iterations=0, algorithms=["Ridge"],
+    )
+    reg_eval = automl.evaluate_additional_data(_regression_df(20), reg)
+    assert reg_eval["metrics"]["r2"] is not None
+    assert reg_eval["confusion_matrix"] is None
+
+    ts = automl.run_automl(
+        _forecast_df(60), "penjualan", task="time_series_forecast", dataset_id="ds-eval-ts",
+        time_column="tanggal", forecast_horizon=7, cv_folds=3, bootstrap_iterations=0,
+        algorithms=["Ridge"],
+    )
+    ts_eval = automl.evaluate_additional_data(_forecast_df(45), ts)
+    assert ts_eval["n_rows_evaluated"] > 0
+    assert ts_eval["metrics"]["rmse"] is not None
+
+
+def test_api_evaluate_additional_data(tmp_env):
+    client = TestClient(main.app)
+    df = _classification_df(80)
+    csv = df.to_csv(index=False).encode("utf-8")
+    up = client.post("/datasets", files={"file": ("uji_eval.csv", io.BytesIO(csv), "text/csv")})
+    assert up.status_code == 200, up.text
+    ds_id = up.json()["id"]
+    try:
+        ml = client.post(f"/datasets/{ds_id}/automl", json={
+            "target": "puas", "task": "classification", "validation_strategy": "cv",
+            "cv_folds": 3, "bootstrap_iterations": 20, "algorithms": ["Logistic Regression"],
+        })
+        assert ml.status_code == 200, ml.text
+        assert ml.json().get("model_artifact")
+
+        extra = _classification_df(30)
+        res = client.post(
+            f"/datasets/{ds_id}/automl/evaluate",
+            files={"file": ("data_tambahan.csv", io.BytesIO(extra.to_csv(index=False).encode("utf-8")), "text/csv")},
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["n_rows_evaluated"] == 30
+        assert body["metrics"]["accuracy"] is not None
+        assert body["metrics"]["recall_macro"] is not None
+        assert body["confusion_matrix"]["labels"]
+        assert body["per_class"]
+
+        no_target = extra.drop(columns=["puas"])
+        bad = client.post(
+            f"/datasets/{ds_id}/automl/evaluate",
+            files={"file": ("tanpa_target.csv", io.BytesIO(no_target.to_csv(index=False).encode("utf-8")), "text/csv")},
+        )
+        assert bad.status_code == 400
+        assert "target" in bad.json()["detail"].lower()
+    finally:
+        client.delete(f"/datasets/{ds_id}")
