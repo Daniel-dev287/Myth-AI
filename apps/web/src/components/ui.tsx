@@ -2,7 +2,9 @@
 
 import { AlertTriangle, CheckCircle2, Info, Loader2 } from "lucide-react";
 import type { ReactNode } from "react";
-import { CARD, LEVEL_STYLE, type Verification } from "@/lib/api";
+import {
+  CARD, CLAIM_STATUS_STYLE, LEVEL_STYLE, UNCERTAINTY_STYLE, type ClaimItem, type Verification,
+} from "@/lib/api";
 
 export function Spinner({ label }: { label?: string }) {
   return (
@@ -64,22 +66,98 @@ export function SectionCard({ title, subtitle, actions, children }: { title?: st
   );
 }
 
-export function VerificationBadge({ verification }: { verification?: Verification | null }) {
+export function ClaimBadge({ claim }: { claim: ClaimItem }) {
+  const cls = CLAIM_STATUS_STYLE[claim.status] || CLAIM_STATUS_STYLE.belum_cukup_bukti;
+  return (
+    <span className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${cls}`}>
+      {claim.status_label || claim.status}
+    </span>
+  );
+}
+
+export function VerificationBadge({ verification, showClaims = true }: { verification?: Verification | null; showClaims?: boolean }) {
   if (!verification) return null;
   const level = verification.level || "perlu ditinjau";
   const cls = LEVEL_STYLE[level] || LEVEL_STYLE["perlu ditinjau"];
   const pct = Math.round((verification.ratio ?? 0) * 100);
   const Icon = level === "tinggi" ? CheckCircle2 : AlertTriangle;
+  const summary = verification.claim_summary;
+  const uncertainty = summary?.uncertainty_level || verification.uncertainty_level || "";
+  const uncertaintyCls = UNCERTAINTY_STYLE[uncertainty] || UNCERTAINTY_STYLE.belum_cukup_bukti;
+  const claims = verification.claims || [];
+  const hasClaimData = Boolean(summary && summary.total > 0) || claims.length > 0;
   return (
-    <div className="space-y-1.5">
-      <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${cls}`}>
-        <Icon className="h-3.5 w-3.5" aria-hidden />
-        Verifikasi angka: {level} ({pct}% didukung, {verification.supported}/{verification.total})
-      </span>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${cls}`}>
+          <Icon className="h-3.5 w-3.5" aria-hidden />
+          Verifikasi angka: {level} ({pct}% didukung, {verification.supported}/{verification.total})
+        </span>
+        {hasClaimData && summary && (
+          <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${uncertaintyCls}`}>
+            Klaim: {summary.uncertainty_label || uncertainty} · {summary.didukung ?? 0}/{summary.total} didukung
+            {summary.tidak_didukung > 0 ? ` · ${summary.tidak_didukung} tidak didukung` : ""}
+          </span>
+        )}
+      </div>
       {verification.unsupported?.length > 0 && (
         <p className="text-[11px] text-slate-500">
           Angka belum ada di bukti tool: {verification.unsupported.slice(0, 12).join(", ")}
         </p>
+      )}
+      {verification.claim_error && (
+        <p className="text-[11px] text-amber-300">Verifikasi klaim tidak lengkap: {verification.claim_error}</p>
+      )}
+      {showClaims && claims.length > 0 && (
+        <details className="rounded-xl border border-white/[0.07] bg-black/20 px-3 py-2 text-[11px] text-slate-400">
+          <summary className="cursor-pointer select-none font-medium text-slate-300">
+            Rincian verifikasi klaim &amp; sitasi ({claims.length} klaim
+            {verification.citation_checks?.length ? `, ${verification.citation_checks.length} sitasi` : ""})
+          </summary>
+          <div className="mt-2 space-y-2">
+            {claims.map((claim, idx) => (
+              <div key={`${idx}-${claim.text.slice(0, 24)}`} className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <p className="min-w-0 flex-1 leading-relaxed text-slate-300">{claim.text}</p>
+                  <ClaimBadge claim={claim} />
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[10.5px] text-slate-500">
+                  {claim.section && <span>Bagian: {claim.section}</span>}
+                  {typeof claim.numeric_ok === "boolean" && (
+                    <span className={claim.numeric_ok ? "text-emerald-300" : "text-rose-300"}>
+                      Angka: {claim.numeric_ok ? "sesuai bukti" : "belum sesuai bukti"}
+                    </span>
+                  )}
+                  {typeof claim.confidence === "number" && <span>Keyakinan: {Math.round(claim.confidence * 100)}%</span>}
+                  {claim.evidence_kind && <span>Jenis bukti: {claim.evidence_kind}</span>}
+                </div>
+                {claim.citations && claim.citations.length > 0 && (
+                  <ul className="mt-1.5 space-y-1 text-[10.5px] text-slate-500">
+                    {claim.citations.map((c, ci) => (
+                      <li key={`${ci}-${c.raw}`}>
+                        Sitasi [{c.raw}]: {c.status}
+                        {c.title ? ` → ${c.title}` : ""}
+                        {typeof c.match_score === "number" ? ` (kecocokan ${(c.match_score * 100).toFixed(0)}%)` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {claim.evidence && claim.evidence.length > 0 && (
+                  <div className="mt-1.5 space-y-1.5">
+                    {claim.evidence.slice(0, 2).map((ev, ei) => (
+                      <blockquote key={`${ei}-${ev.doc_id}`} className="border-l-2 border-cyan-400/40 pl-2 text-[10.5px] leading-relaxed text-slate-400">
+                        “{ev.quote.slice(0, 260)}{ev.quote.length > 260 ? "…" : ""}”
+                        <span className="mt-0.5 block text-slate-500">
+                          {ev.doc_title || ev.doc_id || "Bukti tersimpan"}{ev.page ? ` · hlm. ${ev.page}` : ""}
+                        </span>
+                      </blockquote>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </details>
       )}
     </div>
   );

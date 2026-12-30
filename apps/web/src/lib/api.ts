@@ -13,9 +13,36 @@ export type DatasetDetail = {
   id: string; name: string; rows: number; cols: number; profile: DatasetProfile; summary: string;
   columns: string[]; preview: Record<string, string>[];
 };
+export type ClaimEvidenceItem = {
+  id?: number; doc_id?: string | null; chunk_id?: string | null; page?: number | null;
+  quote: string; match_score?: number | null; relation?: string; doc_title?: string;
+};
+export type ClaimCitationCheck = {
+  raw: string; page?: number | null; doc_id?: string | null; title?: string;
+  status: string; match_score?: number; claim?: string;
+};
+export type ClaimItem = {
+  text: string; section?: string; status: string; status_label?: string;
+  numeric_ok?: boolean | null; numeric?: { total: number; supported: number; ratio: number; unsupported?: string[] };
+  citation_count?: number; citations?: ClaimCitationCheck[]; evidence_kind?: string;
+  evidence?: ClaimEvidenceItem[]; confidence?: number;
+};
+export type ClaimSummary = {
+  total: number; didukung: number; sebagian: number; perlu_ditinjau: number;
+  tidak_didukung: number; belum_cukup_bukti: number; supported_ratio: number;
+  uncertainty_level: "bukti_kuat" | "ketidakpastian" | "belum_cukup_bukti" | string;
+  uncertainty_label?: string;
+};
 export type Verification = {
   total: number; supported: number; ratio: number; unsupported: string[]; level: string;
   citations_mentioned?: { title: string; page?: number; doc_id?: string }[];
+  claims?: ClaimItem[]; claim_summary?: ClaimSummary; citation_checks?: ClaimCitationCheck[];
+  uncertainty_level?: string; uncertainty_label?: string; claim_error?: string;
+};
+export type EvidenceSnippet = {
+  id: number; doc_id?: string | null; doc_title?: string; doi?: string; version?: number;
+  chunk_id?: string | null; page?: number | null; section?: string | null; quote: string;
+  note?: string; tags: string[]; created_at?: string;
 };
 export type RawToolResult = { ok: boolean; data?: unknown; error?: string | null; error_type?: string | null };
 export type ToolCall = { call_id: string; name: string; arguments: unknown; result: RawToolResult };
@@ -120,6 +147,55 @@ export type MLResult = {
     narrative: string; limitations: string[];
   };
   run_id_db?: number;
+  reproducibility?: ReproInfo | null;
+  dataset_version?: DatasetVersion | null;
+};
+export type ReproInfo = {
+  manifest_id?: number | null; manifest_sha256?: string; replay_supported?: boolean;
+  legacy?: boolean; note?: string; created_at?: string; run_type?: string; run_id?: string;
+  dataset_version?: { id?: number | null; version_number?: number | null; sha256?: string | null };
+  environment?: { python?: string; git?: { commit?: string; dirty?: boolean | null; source?: string }; libraries?: Record<string, string> };
+  timing?: { started_at?: string; finished_at?: string; duration_ms?: number | null };
+  artifact_count?: number;
+  manifest_summary?: {
+    schema_version?: number; created_at?: string; run_type?: string; run_id?: string;
+    dataset?: { dataset_id?: string; version_id?: number | null; version_number?: number | null; sha256?: string | null; rows?: number | null; cols?: number | null };
+    config?: Record<string, unknown>; metrics?: Record<string, unknown>;
+    artifacts?: { path?: string; sha256?: string | null; size?: number | null }[];
+  };
+};
+export type DatasetVersion = {
+  id: number; dataset_id: string; version_number: number; parent_version_id?: number | null;
+  sha256: string; rows: number; cols: number; change_type: string; change_summary?: string;
+  params?: Record<string, unknown>; source_run_type?: string | null; source_run_id?: string | null;
+  is_current: boolean; created_at?: string;
+};
+export type LineageEvent = {
+  id: number; dataset_id: string; version_id?: number | null; parent_version_id?: number | null;
+  event_type: string; description?: string; params?: Record<string, unknown>;
+  rows_before?: number | null; rows_after?: number | null; cols_before?: number | null; cols_after?: number | null;
+  source_run_type?: string | null; source_run_id?: string | null; created_at?: string;
+};
+export type LineagePayload = {
+  dataset_id: string; current_version: DatasetVersion | null; versions: DatasetVersion[]; events: LineageEvent[];
+};
+export type ReproManifestItem = {
+  id: number; run_type: string; run_id: string; dataset_id?: string | null; dataset_version_id?: number | null;
+  manifest_sha256: string; created_at?: string; manifest: Record<string, unknown>;
+};
+export type ManifestCheck = {
+  kind: string; target: string; expected?: string | null; actual?: string | null; ok: boolean; note?: string;
+};
+export type ManifestVerifyResult = {
+  ok: boolean; checked_at: string; manifest_id: number; manifest_sha256: string;
+  checks: ManifestCheck[]; mismatches: ManifestCheck[];
+};
+export type ReplayComparisonRow = { metric: string; original: number; replay: number; delta: number };
+export type ManifestReplayResult = {
+  ok: boolean; manifest_id: number; run_type: string; replay_manifest?: ReproInfo | null;
+  comparison: ReplayComparisonRow[]; all_metrics_match: boolean; metrics_match?: boolean | null;
+  original_metrics?: Record<string, number>; replay_metrics?: Record<string, number>;
+  result?: Record<string, unknown>; note?: string;
 };
 export type MLEvaluationResult = {
   dataset_id?: string; run_id_db?: number;
@@ -132,16 +208,16 @@ export type MLEvaluationResult = {
   probabilities?: Record<string, number | null> | null;
   warnings?: string[]; notes?: string[];
 };
-export type LatestML = { run_id?: number; target?: string; task?: string; created_at?: string; result: MLResult | null };
+export type LatestML = { run_id?: number; target?: string; task?: string; created_at?: string; result: MLResult | null; reproducibility?: ReproInfo | null };
 export type RefineryResult = {
   run_id: string; dataset_id: string; target: string; target_reason: string; target_source: string; task: string;
   cleaning: Record<string, number>; cleaned_csv: string;
   tokenization: { column: string; n_docs: number; vocab_size: number; total_tokens: number; top_tokens: { token: string; count: number }[]; tfidf_top: { term: string; weight: number }[]; chart: string }[];
   importance: { ok: boolean; error?: string; features: { feature: string; importance: number; group?: string }[]; target?: string; task?: string; chart?: string };
   insight: { content: string; steps: Record<string, unknown>[]; figures: ChartItem[]; model: string; error: string | null };
-  notes: string[]; run_id_db?: number;
+  notes: string[]; run_id_db?: number; reproducibility?: ReproInfo | null; dataset_version?: DatasetVersion | null;
 };
-export type LatestRefinery = { run_id?: number; target?: string; created_at?: string; result: RefineryResult | null };
+export type LatestRefinery = { run_id?: number; target?: string; created_at?: string; result: RefineryResult | null; reproducibility?: ReproInfo | null };
 export type SandboxOutput = { ok: boolean; stdout: string; error: string; figures: string[]; elapsed: number };
 export type ReportItem = {
   id: number; dataset_id: string; dataset_name?: string; title: string; docx_path: string; pdf_path: string;
@@ -150,11 +226,20 @@ export type ReportItem = {
 };
 export type JournalDoc = {
   doc_id: string; title: string; authors: string; year: string; filename: string; pages: number; chunks: number;
-  backend: string; indexed_at: string;
+  backend: string; indexed_at: string; doi?: string; journal?: string; volume?: string; issue?: string;
+  page_range?: string; url?: string; abstract?: string; file_sha256?: string; version?: number;
+  is_current?: boolean; previous_doc_id?: string; duplicate?: boolean;
+};
+export type JournalChunk = {
+  id: string; doc_id: string; page: number; chunk_index: number; section?: string; text: string; is_current?: boolean;
+};
+export type JournalDetail = {
+  document: JournalDoc; chunks: JournalChunk[]; versions: JournalDoc[];
 };
 export type JournalSearchResult = {
   doc_id: string; title: string; authors: string; year: string; page: number; chunk_index: number; filename: string;
   snippet: string; score: number; semantic: number; keyword: number; citation: string;
+  doi?: string; journal?: string; version?: number;
 };
 export type HealthInfo = {
   status: string; db: boolean; providers: string[]; journals: number;
@@ -247,3 +332,17 @@ export const BTN_DANGER = "btn-danger";
 export const CARD = "panel p-5";
 export const INPUT = "field";
 export const LABEL = "field-label";
+
+export const CLAIM_STATUS_STYLE: Record<string, string> = {
+  didukung: "border-emerald-400/25 bg-emerald-400/10 text-emerald-300",
+  sebagian: "border-sky-400/25 bg-sky-400/10 text-sky-300",
+  perlu_ditinjau: "border-amber-400/25 bg-amber-400/10 text-amber-300",
+  tidak_didukung: "border-rose-400/25 bg-rose-400/10 text-rose-300",
+  belum_cukup_bukti: "border-slate-500/30 bg-slate-500/10 text-slate-300",
+};
+
+export const UNCERTAINTY_STYLE: Record<string, string> = {
+  bukti_kuat: "border-emerald-400/25 bg-emerald-400/10 text-emerald-300",
+  ketidakpastian: "border-amber-400/25 bg-amber-400/10 text-amber-300",
+  belum_cukup_bukti: "border-slate-500/30 bg-slate-500/10 text-slate-300",
+};

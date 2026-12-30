@@ -2,24 +2,27 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  BarChart3, Brain, Code2, Database, Eye, FileText, FlaskConical, Play, RefreshCw, Sparkles, Trash2, Upload,
+  BarChart3, Brain, Code2, Database, Eye, FileText, FlaskConical, GitBranch, Play, RefreshCw, ShieldCheck, Sparkles, Trash2, Upload,
 } from "lucide-react";
+import LineagePanel from "./LineagePanel";
 import Markdown from "./Markdown";
 import ReportCard from "./ReportCard";
-import { EmptyState, ErrorBanner, Notice, SectionCard, Spinner, StatCard } from "./ui";
+import { EmptyState, ErrorBanner, Notice, SectionCard, Spinner, StatCard, VerificationBadge } from "./ui";
 import {
   api, artifactUrl, BTN_DANGER, BTN_PRIMARY, BTN_SECONDARY, CARD, formatDate, formatNumber, INPUT, LABEL, postJson,
   type ChartItem, type DatasetDetail, type DatasetItem, type LatestML, type LatestRefinery, type MLEvaluationResult,
-  type MLModelResult, type MLRecommendation, type MLResult, type RefineryResult, type ReportItem, type SandboxOutput,
+  type MLModelResult, type MLRecommendation, type MLResult, type RefineryResult, type ReportItem,
+  type SandboxOutput, type Verification,
 } from "@/lib/api";
 
-type SubTab = "ringkasan" | "grafik" | "automl" | "refinery" | "sandbox" | "laporan";
+type SubTab = "ringkasan" | "grafik" | "automl" | "refinery" | "lineage" | "sandbox" | "laporan";
 
 const SUBTABS = [
   { id: "ringkasan", label: "Ringkasan", Icon: Eye },
   { id: "grafik", label: "Grafik", Icon: BarChart3 },
   { id: "automl", label: "Auto-ML", Icon: Brain },
   { id: "refinery", label: "Olah Data", Icon: FlaskConical },
+  { id: "lineage", label: "Lineage & Versi", Icon: GitBranch },
   { id: "sandbox", label: "Sandbox", Icon: Code2 },
   { id: "laporan", label: "Laporan", Icon: FileText },
 ] as const;
@@ -391,7 +394,11 @@ export default function DataLab() {
   const [reportView, setReportView] = useState<"tulis" | "pratinjau">("tulis");
   const [reportRunning, setReportRunning] = useState(false);
   const [reportError, setReportError] = useState("");
+  const [reportCheck, setReportCheck] = useState<Verification | null>(null);
+  const [reportCheckLoading, setReportCheckLoading] = useState(false);
+  const [reportCheckError, setReportCheckError] = useState("");
   const [createdReport, setCreatedReport] = useState<ReportItem | null>(null);
+  const [lineageRefresh, setLineageRefresh] = useState(0);
 
   useEffect(() => {
     const sub = new URLSearchParams(window.location.search).get("sub") as SubTab | null;
@@ -468,6 +475,9 @@ export default function DataLab() {
     setEvalError("");
     setRefError("");
     setReportError("");
+    setReportCheck(null);
+    setReportCheckError("");
+    setReportCheckLoading(false);
     (async () => {
       try {
         const [d, m, r, rep] = await Promise.all([
@@ -492,6 +502,17 @@ export default function DataLab() {
     return () => {
       cancelled = true;
     };
+  }, [selectedId]);
+
+  const refreshDatasetDetail = useCallback(async () => {
+    if (!selectedId) return;
+    try {
+      const d = await api<DatasetDetail>(`/datasets/${selectedId}`);
+      setDetail(d);
+      setLineageRefresh((n) => n + 1);
+    } catch {
+      // detail akan dimuat ulang saat dataset dipilih kembali
+    }
   }, [selectedId]);
 
   const onUpload = async (file: File | null | undefined) => {
@@ -608,6 +629,7 @@ export default function DataLab() {
         class_order: classOrder,
       });
       setMl({ result, target: result.target, task: result.task, run_id: result.run_id_db, created_at: new Date().toISOString() });
+      setLineageRefresh((n) => n + 1);
       if (chartsForRef.current === selectedId) chartsForRef.current = "";
     } catch (e) {
       setMlError(e instanceof Error ? e.message : "Auto-ML gagal");
@@ -625,6 +647,7 @@ export default function DataLab() {
       fd.append("file", evalFile);
       const result = await api<MLEvaluationResult>(`/datasets/${selectedId}/automl/evaluate`, { method: "POST", body: fd });
       setEvalResult(result);
+      setLineageRefresh((n) => n + 1);
     } catch (e) {
       setEvalError(e instanceof Error ? e.message : "Evaluasi data tambahan gagal");
     } finally {
@@ -641,6 +664,13 @@ export default function DataLab() {
         target: refTarget || undefined, use_ai: refUseAi,
       });
       setRefinery({ result, target: result.target, run_id: result.run_id_db, created_at: new Date().toISOString() });
+      setLineageRefresh((n) => n + 1);
+      try {
+        const d = await api<DatasetDetail>(`/datasets/${selectedId}`);
+        setDetail(d);
+      } catch {
+        // profil lama tetap ditampilkan bila pemuatan ulang gagal
+      }
       if (chartsForRef.current === selectedId) chartsForRef.current = "";
     } catch (e) {
       setRefError(e instanceof Error ? e.message : "Olah Data gagal");
@@ -656,6 +686,7 @@ export default function DataLab() {
     try {
       const result = await postJson<SandboxOutput>(`/datasets/${selectedId}/sandbox`, { code });
       setSandboxOut(result);
+      setLineageRefresh((n) => n + 1);
     } catch (e) {
       setSandboxError(e instanceof Error ? e.message : "Sandbox gagal dijalankan");
     } finally {
@@ -668,6 +699,21 @@ export default function DataLab() {
     setReportMd(buildDraft(detail, ml?.result || null, refinery?.result || null));
     setReportError("");
     setCreatedReport(null);
+  };
+
+  const checkReportClaims = async () => {
+    if (!selectedId || reportMd.trim().length < 10) return;
+    setReportCheckLoading(true);
+    setReportCheckError("");
+    try {
+      const res = await postJson<Verification>("/research/verify", { text: reportMd, dataset_id: selectedId });
+      setReportCheck(res);
+    } catch (e) {
+      setReportCheckError(e instanceof Error ? e.message : "Verifikasi klaim laporan gagal");
+      setReportCheck(null);
+    } finally {
+      setReportCheckLoading(false);
+    }
   };
 
   const submitReport = async () => {
@@ -684,6 +730,7 @@ export default function DataLab() {
         markdown: reportMd,
       });
       setCreatedReport(result);
+      setLineageRefresh((n) => n + 1);
       const rep = await api<{ reports: ReportItem[] }>(`/datasets/${selectedId}/reports`);
       setReports(rep.reports);
     } catch (e) {
@@ -1078,6 +1125,28 @@ export default function DataLab() {
                     title="Hasil Auto-ML"
                     subtitle={`Target: ${mlResult.target} · ${mlResult.task_label || taskLabel(mlResult.task)}${ml?.created_at ? ` · ${formatDate(ml.created_at)}` : ""}`}
                   >
+                    {(() => {
+                      const info = ml?.reproducibility || mlResult.reproducibility;
+                      if (!info) return null;
+                      if (info.legacy) {
+                        return (
+                          <div className="mb-4">
+                            <Notice>
+                              {info.note || "Run Auto-ML ini adalah run lama tanpa manifest reproduksibilitas."} Latih ulang model untuk membuat manifest yang dapat diverifikasi dan di-replay.
+                            </Notice>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div className="mb-4">
+                          <Notice>
+                            Manifest reproduksibilitas <strong>#{info.manifest_id}</strong> tersimpan
+                            {info.manifest_sha256 ? ` (sha256 ${info.manifest_sha256.slice(0, 16)}…)` : ""}.
+                            Buka tab <strong>Lineage &amp; Versi</strong> untuk memeriksa integritas artefak dan menjalankan replay metrik.
+                          </Notice>
+                        </div>
+                      );
+                    })()}
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                       <StatCard label="Model terbaik" value={<span className="text-base">{mlResult.best_model}</span>} />
                       <StatCard
@@ -1458,6 +1527,29 @@ export default function DataLab() {
                     title="Hasil Olah Data"
                     subtitle={`Target: ${refResult.target} · ${refResult.target_reason || refResult.target_source}`}
                   >
+                    {(() => {
+                      const info = refinery?.reproducibility || refResult.reproducibility;
+                      if (!info) return null;
+                      if (info.legacy) {
+                        return (
+                          <div className="mb-4">
+                            <Notice>
+                              {info.note || "Run Olah Data ini adalah run lama tanpa manifest reproduksibilitas."} Jalankan ulang Olah Data untuk membuat manifest yang dapat diverifikasi dan di-replay.
+                            </Notice>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div className="mb-4">
+                          <Notice>
+                            Manifest reproduksibilitas <strong>#{info.manifest_id}</strong> tersimpan
+                            {info.manifest_sha256 ? ` (sha256 ${info.manifest_sha256.slice(0, 16)}…)` : ""}.
+                            {refResult.dataset_version ? ` Hasil Olah Data terdaftar sebagai versi dataset v${refResult.dataset_version.version_number}.` : ""}
+                            {" "}Buka tab <strong>Lineage &amp; Versi</strong> untuk verifikasi dan replay.
+                          </Notice>
+                        </div>
+                      );
+                    })()}
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                       <StatCard label="Baris awal" value={formatNumber(refResult.cleaning.rows_original)} />
                       <StatCard label="Duplikat dihapus" value={formatNumber(refResult.cleaning.duplicates_removed)} />
@@ -1653,14 +1745,33 @@ export default function DataLab() {
                     )}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <p className="text-xs text-slate-500">
-                      Verifikasi angka mencocokkan bilangan di laporan dengan bukti profil, Auto-ML, dan Olah Data. Klaim di luar bukti ditandai.
+                    <p className="max-w-xl text-xs text-slate-500">
+                      Verifikasi angka mencocokkan bilangan di laporan dengan bukti profil, Auto-ML, dan Olah Data. Klaim diperiksa
+                      terhadap sitasi jurnal dan bukti tersimpan; klaim tanpa bukti atau sitasi tak dikenal ditandai.
                     </p>
-                    <button type="button" onClick={() => void submitReport()} disabled={reportRunning || reportMd.trim().length < 40} className={BTN_PRIMARY}>
-                      {reportRunning ? <RefreshCw className="h-4 w-4 animate-spin" aria-hidden /> : <FileText className="h-4 w-4" aria-hidden />}
-                      {reportRunning ? "Menyusun laporan..." : "Buat Laporan (DOCX + PDF)"}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void checkReportClaims()}
+                        disabled={reportCheckLoading || reportMd.trim().length < 10}
+                        className={BTN_SECONDARY}
+                      >
+                        {reportCheckLoading ? <RefreshCw className="h-4 w-4 animate-spin" aria-hidden /> : <ShieldCheck className="h-4 w-4" aria-hidden />}
+                        {reportCheckLoading ? "Memeriksa..." : "Periksa Klaim & Sitasi"}
+                      </button>
+                      <button type="button" onClick={() => void submitReport()} disabled={reportRunning || reportMd.trim().length < 40} className={BTN_PRIMARY}>
+                        {reportRunning ? <RefreshCw className="h-4 w-4 animate-spin" aria-hidden /> : <FileText className="h-4 w-4" aria-hidden />}
+                        {reportRunning ? "Menyusun laporan..." : "Buat Laporan (DOCX + PDF)"}
+                      </button>
+                    </div>
                   </div>
+                  {reportCheckError && <ErrorBanner message={reportCheckError} onClose={() => setReportCheckError("")} />}
+                  {reportCheck && (
+                    <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3.5">
+                      <p className="mb-2 text-xs font-semibold text-slate-300">Pratinjau verifikasi klaim &amp; sitasi</p>
+                      <VerificationBadge verification={reportCheck} />
+                    </div>
+                  )}
                   {reportError && <ErrorBanner message={reportError} onClose={() => setReportError("")} />}
                 </div>
               </SectionCard>
@@ -1683,6 +1794,14 @@ export default function DataLab() {
                 )}
               </SectionCard>
             </div>
+          )}
+
+          {subtab === "lineage" && (
+            <LineagePanel
+              datasetId={selectedId}
+              refreshKey={lineageRefresh}
+              onRestored={() => void refreshDatasetDetail()}
+            />
           )}
         </>
       )}
