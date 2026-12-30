@@ -113,6 +113,21 @@ Untuk pengembangan lokal, buat `apps/web/.env.local` berisi `APP_PASSWORD`, `SES
 
 Akses dari perangkat lain di WiFi yang sama: `http://<IP-laptop>:3000`. Browser hanya memanggil `/api/...` (same-origin) yang diteruskan server Next.js ke FastAPI `127.0.0.1:8000`; API tidak diekspos langsung.
 
+### Menjalankan 9Router (manual)
+
+Myth AI memakai 9Router untuk chat dan fitur AI Data Lab. 9Router dijalankan **manual** dan tidak memakai systemd/autostart, jadi nyalakan 9Router terlebih dahulu sebelum Myth AI:
+
+1. Jalankan di terminal terpisah: `9router`, lalu pilih **Web UI** atau **Terminal UI**. Biarkan terminal tetap terbuka (atau pilih **Hide to Tray** bila library tray tersedia).
+2. Untuk menjalankan di background tanpa menu interaktif:
+   ```bash
+   setsid -f /usr/bin/node ~/.local/lib/node_modules/9router/cli.js --tray --skip-update --host 127.0.0.1 -p 20128 >/tmp/9router.log 2>&1 < /dev/null
+   ```
+3. Pastikan siap: `curl -sS http://127.0.0.1:20128/v1/models`.
+4. Baru jalankan Myth AI (`docker compose up -d --build` atau mode pengembangan lokal di atas).
+5. Hentikan 9Router dengan `Ctrl+C` di terminalnya, atau hentikan PID yang tercatat di `~/.9router/launcher.pid`.
+
+Jangan menjalankan 9Router manual bersamaan dengan `9router.service` systemd: CLI 9Router menghentikan instance sebelumnya lewat `~/.9router/launcher.pid` (SIGKILL), sedangkan systemd akan me-restart service dan memicu perang kill berulang. Jika 9Router mati, fitur deterministik Myth AI (unggah data, grafik, Auto-ML tanpa AI, laporan) tetap berjalan, tetapi chat dan pemilihan algoritma berbasis AI akan gagal.
+
 ## Deployment Docker (full stack)
 
 ```bash
@@ -123,7 +138,7 @@ Service: `mysql` (127.0.0.1:3307), `api` (127.0.0.1:8000), `web` (0.0.0.0:3000).
 
 - **Embedding RAG**: tanpa Ollama, `apps/api/embeddings.py` memakai hashing/leksikal lokal (unigram + bigram, tanpa dependensi atau RAM tambahan).
 - **Model & data**: database di volume `myth_mysql_data`; file runtime di bind mount `apps/api/{journals,data,artifacts,reports,workspace}`. API berjalan sebagai UID/GID host (`MYTH_UID`/`MYTH_GID`, default `1000:1000`) supaya folder bind mount bisa ditulis; sesuaikan di `.env` bila UID user berbeda.
-- **9Router**: API memakai `network_mode: host` sehingga mengakses 9Router di `http://127.0.0.1:20128/v1` (default `.env`: `NINE_ROUTER_BASE_URL_DOCKER=http://127.0.0.1:20128/v1`). 9Router dijalankan sebagai systemd user service (`~/.config/systemd/user/9router.service`) dengan `loginctl enable-linger daniel`.
+- **9Router**: API memakai `network_mode: host` sehingga mengakses 9Router di `http://127.0.0.1:20128/v1` (default `.env`: `NINE_ROUTER_BASE_URL_DOCKER=http://127.0.0.1:20128/v1`). 9Router dijalankan manual di host (lihat bagian **Menjalankan 9Router (manual)**) sebelum stack Docker dinyalakan; tidak ada service systemd yang menyalakannya otomatis.
 - **Sandbox Python**: tetap memakai bubblewrap (`bwrap`) di dalam container dengan `seccomp/apparmor: unconfined`; `/proc` di-bind read-only karena mounting procfs baru ditolak kernel di dalam Docker.
 - **Backup/restore**: `scripts/backup.sh` mendeteksi container MySQL lewat `DB_PORT` di `.env` (Docker: `3307`) dan menyertakan dump MySQL + file runtime termasuk `data/app.db`.
 
