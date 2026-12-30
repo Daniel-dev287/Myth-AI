@@ -940,9 +940,11 @@ export default function DataLab() {
                       </select>
                     </div>
                   )}
-                  {mlForecast && (
+                  {mlUsesTime && (
                     <div>
-                      <label className={LABEL} htmlFor="ml-horizon">Horizon peramalan (langkah)</label>
+                      <label className={LABEL} htmlFor="ml-horizon">
+                        {mlForecast ? "Horizon peramalan (langkah)" : "Horizon / purge gap (langkah)"}
+                      </label>
                       <input
                         id="ml-horizon" type="number" min={1} max={100} step={1} value={mlHorizon}
                         onChange={(e) => setMlHorizon(Number(e.target.value) || 1)} className={INPUT}
@@ -987,6 +989,11 @@ export default function DataLab() {
                 {mlForecast && (
                   <p className="mt-2 text-xs text-slate-500">
                     Peramalan time series selalu memakai rolling-origin temporal tanpa shuffle; purge gap mengikuti horizon agar target masa depan tidak bocor ke data latih.
+                  </p>
+                )}
+                {mlUsesTime && !mlForecast && (
+                  <p className="mt-2 text-xs text-slate-500">
+                    Regresi dengan validasi temporal memakai nilai horizon sebagai purge gap agar target masa depan tidak bocor ke data latih. Untuk meramalkan nilai masa depan, pilih jenis masalah Peramalan Time Series.
                   </p>
                 )}
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
