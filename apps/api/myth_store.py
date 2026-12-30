@@ -34,6 +34,20 @@ def _loads(text: Any) -> Any:
         return {}
 
 
+def _column_exists(cur, table: str, column: str) -> bool:
+    cur.execute(
+        """SELECT COUNT(*) FROM information_schema.COLUMNS
+           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = %s""",
+        (table, column),
+    )
+    return int((cur.fetchone() or [0])[0] or 0) > 0
+
+
+def _ensure_column(cur, table: str, column: str, ddl: str) -> None:
+    if not _column_exists(cur, table, column):
+        cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
 def ensure_myth_schema() -> bool:
     conn = db_tools.get_connection()
     if not conn:
@@ -111,11 +125,123 @@ def ensure_myth_schema() -> bool:
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         """)
         cur.execute("""
-            SELECT COUNT(*) FROM information_schema.COLUMNS
-            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'myth_reports' AND COLUMN_NAME = 'verification_json'
+            CREATE TABLE IF NOT EXISTS myth_evidence_snippets (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                doc_id VARCHAR(64) NULL,
+                chunk_id VARCHAR(160) NULL,
+                page INT NULL,
+                section VARCHAR(255) NULL,
+                quote MEDIUMTEXT NOT NULL,
+                note TEXT NULL,
+                tags_json LONGTEXT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_myth_evidence_doc (doc_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         """)
-        if not int((cur.fetchone() or [0])[0] or 0):
-            cur.execute("ALTER TABLE myth_reports ADD COLUMN verification_json LONGTEXT NULL")
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS myth_claims (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                source_type VARCHAR(32) NOT NULL DEFAULT 'manual',
+                source_id VARCHAR(128) NULL,
+                claim_text TEXT NOT NULL,
+                section VARCHAR(255) NULL,
+                status VARCHAR(32) NOT NULL DEFAULT 'belum_cukup_bukti',
+                confidence DOUBLE NULL,
+                numeric_ok TINYINT NULL,
+                citation_count INT NOT NULL DEFAULT 0,
+                evidence_kind VARCHAR(32) NULL,
+                detail_json LONGTEXT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_myth_claim_source (source_type, source_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS myth_claim_evidence (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                claim_id BIGINT NOT NULL,
+                doc_id VARCHAR(64) NULL,
+                chunk_id VARCHAR(160) NULL,
+                page INT NULL,
+                quote MEDIUMTEXT NULL,
+                match_score DOUBLE NULL,
+                relation VARCHAR(32) NOT NULL DEFAULT 'mendukung',
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_myth_claim_evidence (claim_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS myth_dataset_versions (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                dataset_id VARCHAR(64) NOT NULL,
+                version_number INT NOT NULL,
+                parent_version_id BIGINT NULL,
+                file_path VARCHAR(1024) NOT NULL,
+                sha256 VARCHAR(64) NOT NULL,
+                `rows` BIGINT NOT NULL DEFAULT 0,
+                `cols` INT NOT NULL DEFAULT 0,
+                profile_json LONGTEXT NULL,
+                change_type VARCHAR(32) NOT NULL DEFAULT 'upload',
+                change_summary TEXT NULL,
+                params_json LONGTEXT NULL,
+                source_run_type VARCHAR(32) NULL,
+                source_run_id VARCHAR(64) NULL,
+                is_current TINYINT(1) NOT NULL DEFAULT 0,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_myth_ds_version (dataset_id, version_number),
+                INDEX idx_myth_ds_version_current (dataset_id, is_current)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS myth_lineage_events (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                dataset_id VARCHAR(64) NOT NULL,
+                version_id BIGINT NULL,
+                parent_version_id BIGINT NULL,
+                event_type VARCHAR(64) NOT NULL,
+                description TEXT NULL,
+                params_json LONGTEXT NULL,
+                rows_before BIGINT NULL,
+                rows_after BIGINT NULL,
+                cols_before INT NULL,
+                cols_after INT NULL,
+                source_run_type VARCHAR(32) NULL,
+                source_run_id VARCHAR(64) NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_myth_lineage_dataset (dataset_id, id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS myth_repro_manifests (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                run_type VARCHAR(32) NOT NULL,
+                run_id VARCHAR(64) NOT NULL,
+                dataset_id VARCHAR(64) NULL,
+                dataset_version_id BIGINT NULL,
+                manifest_json LONGTEXT NOT NULL,
+                manifest_sha256 VARCHAR(64) NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_myth_manifest_run (run_type, run_id),
+                INDEX idx_myth_manifest_dataset (dataset_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """)
+        _ensure_column(cur, "myth_reports", "verification_json", "LONGTEXT NULL")
+        _ensure_column(cur, "myth_datasets", "current_version_id", "BIGINT NULL")
+        _ensure_column(cur, "myth_datasets", "original_version_id", "BIGINT NULL")
+        for column, ddl in (
+            ("doi", "VARCHAR(160) NULL"),
+            ("journal", "VARCHAR(512) NULL"),
+            ("volume", "VARCHAR(64) NULL"),
+            ("issue", "VARCHAR(64) NULL"),
+            ("page_range", "VARCHAR(64) NULL"),
+            ("url", "VARCHAR(1024) NULL"),
+            ("abstract", "TEXT NULL"),
+            ("file_sha256", "VARCHAR(64) NULL"),
+            ("version", "INT NOT NULL DEFAULT 1"),
+            ("is_current", "TINYINT(1) NOT NULL DEFAULT 1"),
+            ("previous_doc_id", "VARCHAR(64) NULL"),
+        ):
+            _ensure_column(cur, "myth_rag_documents", column, ddl)
         conn.commit()
         return True
     except Exception as exc:
@@ -303,15 +429,37 @@ def conversation_messages(conversation_id: int, limit: int = 200) -> list[dict[s
 
 def save_rag_document(record: dict[str, Any]) -> bool:
     return _query(
-        """INSERT INTO myth_rag_documents (doc_id, title, authors, year, filename, path, pages, chunks, backend, indexed_at)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """INSERT INTO myth_rag_documents
+           (doc_id, title, authors, year, filename, path, pages, chunks, backend, indexed_at,
+            doi, journal, volume, issue, page_range, url, abstract, file_sha256, version, is_current, previous_doc_id)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
            ON DUPLICATE KEY UPDATE title=VALUES(title), authors=VALUES(authors), year=VALUES(year),
              filename=VALUES(filename), path=VALUES(path), pages=VALUES(pages), chunks=VALUES(chunks),
-             backend=VALUES(backend), indexed_at=VALUES(indexed_at)""",
+             backend=VALUES(backend), indexed_at=VALUES(indexed_at), doi=VALUES(doi), journal=VALUES(journal),
+             volume=VALUES(volume), issue=VALUES(issue), page_range=VALUES(page_range), url=VALUES(url),
+             abstract=VALUES(abstract), file_sha256=VALUES(file_sha256), version=VALUES(version),
+             is_current=VALUES(is_current), previous_doc_id=VALUES(previous_doc_id)""",
         (record.get("doc_id"), record.get("title"), record.get("authors"), str(record.get("year") or ""),
          record.get("filename"), record.get("path"), int(record.get("pages") or 0), int(record.get("chunks") or 0),
-         record.get("backend"), record.get("indexed_at")), fetch="exec",
+         record.get("backend"), record.get("indexed_at"), record.get("doi") or None,
+         record.get("journal") or None, record.get("volume") or None, record.get("issue") or None,
+         record.get("page_range") or None, record.get("url") or None, record.get("abstract") or None,
+         record.get("file_sha256") or None, int(record.get("version") or 1),
+         1 if record.get("is_current", True) else 0, record.get("previous_doc_id") or None), fetch="exec",
     ) is not None
+
+
+def update_rag_document_metadata(doc_id: str, fields: dict[str, Any]) -> bool:
+    allowed = {
+        "title", "authors", "year", "doi", "journal", "volume", "issue",
+        "page_range", "url", "abstract",
+    }
+    updates = [(k, v) for k, v in fields.items() if k in allowed]
+    if not updates:
+        return True
+    sets = ", ".join(f"{k}=%s" for k, _ in updates)
+    params = tuple(v if v is not None else "" for _, v in updates) + (doc_id,)
+    return _query(f"UPDATE myth_rag_documents SET {sets} WHERE doc_id=%s", params, fetch="exec") is not None
 
 
 def list_rag_documents() -> list[dict[str, Any]]:
@@ -321,6 +469,46 @@ def list_rag_documents() -> list[dict[str, Any]]:
 
 def delete_rag_document(doc_id: str) -> bool:
     return _query("DELETE FROM myth_rag_documents WHERE doc_id=%s", (doc_id,), fetch="exec") is not None
+
+
+def save_evidence_snippet(*, doc_id: Optional[str], chunk_id: Optional[str], page: Optional[int],
+                          section: Optional[str], quote: str, note: str = "",
+                          tags: Optional[list[str]] = None) -> Optional[int]:
+    return _query(
+        """INSERT INTO myth_evidence_snippets (doc_id, chunk_id, page, section, quote, note, tags_json)
+           VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+        (doc_id, chunk_id, page, section, quote, note, _dumps(tags or [])), fetch="exec",
+    )
+
+
+def list_evidence_snippets(doc_id: Optional[str] = None, limit: int = 200) -> list[dict[str, Any]]:
+    if doc_id:
+        rows = _query(
+            "SELECT * FROM myth_evidence_snippets WHERE doc_id=%s ORDER BY id DESC LIMIT %s",
+            (doc_id, int(limit)),
+        ) or []
+    else:
+        rows = _query("SELECT * FROM myth_evidence_snippets ORDER BY id DESC LIMIT %s", (int(limit),)) or []
+    out = []
+    for row in rows:
+        item = dict(row)
+        item["tags"] = _loads(item.pop("tags_json", None)) or []
+        out.append(item)
+    return out
+
+
+def get_evidence_snippet(snippet_id: int) -> Optional[dict[str, Any]]:
+    row = _query("SELECT * FROM myth_evidence_snippets WHERE id=%s", (int(snippet_id),), fetch="one")
+    if not row:
+        return None
+    item = dict(row)
+    item["tags"] = _loads(item.pop("tags_json", None)) or []
+    return item
+
+
+def delete_evidence_snippet(snippet_id: int) -> bool:
+    res = _query("DELETE FROM myth_evidence_snippets WHERE id=%s", (int(snippet_id),), fetch="exec")
+    return res is not None
 
 
 def get_setting(key: str, default: Any = None) -> Any:
