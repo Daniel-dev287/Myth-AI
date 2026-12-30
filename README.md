@@ -35,14 +35,15 @@ myth-ai/
 - **Docker full stack (selesai & terverifikasi)**: `mysql`, `api`, `web` berjalan end-to-end dengan 9Router di host; chat, sandbox Python, laporan PDF/DOCX, upload dataset, backup, dan smoke test UI lulus di Docker. Service Ollama dihapus untuk menghemat RAM/VRAM/disk.
 - **Tahap 1 reliability & security (selesai)**: login password admin + session cookie, token internal web→API, rate limit per IP, upload streaming dengan batas ukuran, validasi magic number, dan timeout tool berbasis proses yang benar-benar menghentikan worker.
 - **Tahap 2 scientific data analysis (selesai)**: test set terkunci sejak awal, repeated K-Fold/stratified CV dan temporal rolling-origin, lima jenis masalah eksplisit (klasifikasi, regresi, klasifikasi ordinal, prediksi count, peramalan time series), diagnostik statistik (distribusi, outlier, VIF/multikolinearitas, residual, asumsi model), confidence interval bootstrap, prediction interval, serta model card/laporan yang menyertakan protokol validasi dan ketidakpastian.
-- **Fase berikutnya**: Research Intelligence dan refactor arsitektur.
+- **Tahap 3 research intelligence (selesai)**: evidence manager + versioning dokumen jurnal, verifikasi klaim/sitasi laporan, data lineage + versioning dataset, dan mesin reproducibility (manifest + integrity check + replay Auto-ML/refinery dari config tersimpan dengan perbandingan metrik).
+- **Fase berikutnya**: refactor arsitektur.
 
 ## UI (Fase 3)
 
 Buka `http://<IP-laptop>:3000`. Semua panggilan browser memakai `/api/...` yang diproksikan server Next.js ke FastAPI (`API_INTERNAL_URL`, default `http://127.0.0.1:8000`) sehingga API tidak perlu diekspos ke LAN.
 
 - **Myth Chat** — pilih model 9Router, dataset aktif opsional, riwayat percakapan tersimpan di MySQL (bisa diganti judul & dihapus), tampilan tool call, artefak, sitasi jurnal, dan badge verifikasi angka.
-- **Data Lab** — unggah/pilih dataset, profil & kualitas data, grafik otomatis, Auto-ML (rekomendasi jenis masalah + pilihan eksplisit, CV mean±std vs test final + CI, diagnostik statistik, perbandingan model, feature importance, model card, confusion matrix + metrik per kelas/recall, serta **evaluasi data tambahan** pada model tersimpan untuk menghitung akurasi, recall, F1, confusion matrix, dan metrik lain tanpa melatih ulang), Olah Data (pembersihan, CSV bersih, tokenisasi/TF-IDF, insight), sandbox Python, dan pembuat laporan (draf otomatis, mode Tulis/Pratinjau Markdown, unduh PDF/DOCX/MD). Deep link: `?tab=datalab&sub=automl|refinery|grafik|sandbox|laporan|ringkasan`.
+- **Data Lab** — unggah/pilih dataset, profil & kualitas data, grafik otomatis, Auto-ML (rekomendasi jenis masalah + pilihan eksplisit, CV mean±std vs test final + CI, diagnostik statistik, perbandingan model, feature importance, model card, confusion matrix + metrik per kelas/recall, serta **evaluasi data tambahan** pada model tersimpan untuk menghitung akurasi, recall, F1, confusion matrix, dan metrik lain tanpa melatih ulang), Olah Data (pembersihan, CSV bersih, tokenisasi/TF-IDF, insight), sandbox Python, pembuat laporan (draf otomatis, mode Tulis/Pratinjau Markdown, cek klaim laporan, unduh PDF/DOCX/MD), dan subtab **Lineage & Versi** (versi dataset + restore, manifest reproducibility, replay run, riwayat peristiwa lineage). Deep link: `?tab=datalab&sub=automl|refinery|grafik|sandbox|laporan|lineage|ringkasan`.
 
 ### Metodologi Auto-ML (Tahap 2)
 
@@ -51,7 +52,7 @@ Buka `http://<IP-laptop>:3000`. Semua panggilan browser memakai `/api/...` yang 
 - **Forecasting**: fitur lag/rolling/kalender dibentuk dari masa lalu, tanpa shuffle; rolling-origin memakai purge gap mengikuti horizon.
 - **Diagnostik & ketidakpastian**: outlier IQR, VIF/condition number, distribusi target, uji normalitas/heteroskedastisitas/Durbin-Watson, autokorelasi residual (Ljung-Box), metrik per kelas/kalibrasi, bootstrap CI 95% untuk metrik utama, prediction interval dari kuantil residual, dan grafik residual/Q-Q.
 - **Kompatibilitas**: hasil run lama tetap dapat ditampilkan (skema v1 dibaca model card/UI); run baru menyimpan `schema_version: 2` di `results_json` tanpa migrasi tabel.
-- **Second Brain** — unggah jurnal PDF/DOCX/TXT/MD, pencarian semantik + kata kunci dengan sitasi halaman, hapus dokumen.
+- **Second Brain** — unggah jurnal PDF/DOCX/TXT/MD dengan metadata (DOI, judul, penulis, tahun, kata kunci, abstrak), riwayat versi dokumen, pencarian semantik + kata kunci dengan sitasi halaman, manajer bukti (simpan/kutip/hapus bukti dari snippet RAG), hapus dokumen.
 - **Laporan** — daftar semua laporan, filter dataset, pratinjau markdown + grafik, verifikasi angka, unduh, hapus.
 - **Pengaturan** — status engine/MySQL/provider, default provider/model opsional, tema grafik, daftar model.
 
@@ -153,16 +154,21 @@ Hentikan stack: `docker compose down` (data tetap aman di volume/bind mount).
 - `POST /datasets`, `GET /datasets`, `GET /datasets/{id}`, `DELETE /datasets/{id}` — upload/profil dataset CSV/Excel.
 - `POST /datasets/{id}/charts` — grafik otomatis sesuai tema.
 - `GET /datasets/{id}/automl/recommendation?target=...` — rekomendasi jenis masalah + kolom waktu + algoritma tersedia.
-- `POST /datasets/{id}/automl`, `GET /datasets/{id}/automl/latest` — Auto-ML dengan parameter `task`, `validation_strategy`, `cv_folds`, `cv_repeats`, `time_column`, `forecast_horizon`, `class_order`, `confidence_level`, `bootstrap_iterations`, `purge_gap` + model card. Hasil menyimpan model terbaik (`model_artifact`) untuk evaluasi data tambahan.
+- `POST /datasets/{id}/automl`, `GET /datasets/{id}/automl/latest` — Auto-ML dengan parameter `task`, `validation_strategy`, `cv_folds`, `cv_repeats`, `time_column`, `forecast_horizon`, `class_order`, `confidence_level`, `bootstrap_iterations`, `purge_gap` + model card. Hasil menyimpan model terbaik (`model_artifact`) untuk evaluasi data tambahan dan manifest reproducibility untuk replay.
 - `POST /datasets/{id}/automl/evaluate` — unggah file data tambahan berlabel (wajib memuat kolom target) → evaluasi model terbaik tersimpan tanpa melatih ulang: akurasi, recall/precision/F1 macro, metrik per kelas, confusion matrix, metrik regresi/count/ordinal/time series.
-- `POST /datasets/{id}/refinery`, `GET /datasets/{id}/refinery/latest` — Olah Data (pembersihan, CSV bersih, tokenisasi, feature importance, insight).
+- `POST /datasets/{id}/refinery`, `GET /datasets/{id}/refinery/latest` — Olah Data (pembersihan, CSV bersih, tokenisasi, feature importance, insight) + manifest reproducibility untuk replay.
 - `POST /datasets/{id}/sandbox` — jalankan kode Python dalam bubblewrap tanpa jaringan.
-- `POST /datasets/{id}/reports` — buat laporan `{title, markdown}` → DOCX/PDF/MD + verifikasi klaim + lampiran grafik.
+- `POST /datasets/{id}/reports` — buat laporan `{title, markdown}` → DOCX/PDF/MD + verifikasi angka + cek klaim/sitasi + lampiran grafik.
 - `GET /reports`, `GET /datasets/{id}/reports`, `GET /reports/{id}`, `DELETE /reports/{id}`, `GET /reports/{id}/download?fmt=pdf|docx|md`.
 - `GET /artifacts/{path}` — sajikan grafik/CSV bersih (dengan penjagaan path traversal).
 - `GET /settings`, `PUT /settings` — preferensi (`default_provider`, `default_model`, `chart_theme`).
-- `POST /rag/journals` (PDF/DOCX/TXT/MD) — index jurnal per halaman.
-- `GET /rag/journals`, `DELETE /rag/journals/{doc_id}`, `GET /rag/search?q=...` — cari jurnal + sitasi halaman.
+- `POST /rag/journals` (PDF/DOCX/TXT/MD) — index jurnal per halaman + metadata (DOI, judul, penulis, tahun, kata kunci, abstrak).
+- `GET /rag/journals`, `GET /rag/journals/{doc_id}`, `PATCH /rag/journals/{doc_id}`, `DELETE /rag/journals/{doc_id}`, `GET /rag/search?q=...` — kelola jurnal + cari dengan sitasi halaman.
+- `GET /rag/evidence`, `POST /rag/evidence`, `DELETE /rag/evidence/{snippet_id}` — manajer bukti: simpan/kutip/hapus bukti dari snippet RAG.
+- `POST /research/verify` — verifikasi klaim/sitasi `{text, dataset_id?}` → status per klaim (terverifikasi/sebagian/belum) + tingkat ketidakpastian.
+- `GET /research/claims`, `POST /research/claims`, `POST /research/claims/{claim_id}/evidence`, `DELETE /research/claims/{claim_id}` — CRUD klaim + tautan bukti.
+- `GET /datasets/{id}/versions`, `POST /datasets/{id}/versions/{version_id}/restore`, `GET /datasets/{id}/lineage` — versioning dataset, restore versi, dan riwayat peristiwa lineage.
+- `GET /research/manifests`, `GET /research/manifests/{id}`, `POST /research/manifests/{id}/verify`, `POST /research/manifests/{id}/replay` — manifest reproducibility + replay run Auto-ML/refinery dari config tersimpan (`use_ai=false`, deterministik) dengan perbandingan metrik.
 
 ## Kontrak API
 
@@ -188,7 +194,7 @@ cd apps/api
 .venv/bin/python -m pytest -q
 ```
 
-Tes mencakup tool deterministik + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), validasi ilmiah Tahap 2 (test terkunci, stratified/repeated CV, temporal rolling-origin tanpa kebocoran, lima jenis masalah, diagnostik statistik, CI bootstrap, uji sintetis pemulihan hubungan), provider layer, RAG jurnal + sitasi, endpoint API Fase 1–2 (termasuk rename percakapan), verifikasi angka, model card, token internal API, batas ukuran body/upload, dan timeout tool berbasis proses.
+Tes mencakup tool deterministik + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), validasi ilmiah Tahap 2 (test terkunci, stratified/repeated CV, temporal rolling-origin tanpa kebocoran, lima jenis masalah, diagnostik statistik, CI bootstrap, uji sintetis pemulihan hubungan), Research Intelligence Tahap 3 (evidence manager, versioning jurnal, verifikasi klaim/sitasi, lineage dataset, manifest reproducibility + replay), provider layer, RAG jurnal + sitasi, endpoint API Fase 1–2 (termasuk rename percakapan), verifikasi angka, model card, token internal API, batas ukuran body/upload, dan timeout tool berbasis proses.
 
 Cek frontend & smoke test UI (butuh web + API berjalan dan Chrome/Chromium):
 
