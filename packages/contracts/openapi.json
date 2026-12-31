@@ -225,6 +225,100 @@
         }
       }
     },
+    "/datasets/{dataset_id}/analysis": {
+      "get": {
+        "summary": "Dataset Analysis",
+        "description": "Analisis otomatis untuk Olah Data ramah pemula.\n\nLangkah 1 'Temukan Pola': keunikan per kolom, korelasi/pola antar kolom,\nmasalah + saran perbaikan, serta rekomendasi target dan kolom waktu.",
+        "operationId": "dataset_analysis_datasets__dataset_id__analysis_get",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dataset Analysis Datasets  Dataset Id  Analysis Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/datasets/{dataset_id}/analysis/preview": {
+      "post": {
+        "summary": "Dataset Analysis Preview",
+        "description": "Pratinjau before/after perbaikan terpilih tanpa menyimpan apa pun.",
+        "operationId": "dataset_analysis_preview_datasets__dataset_id__analysis_preview_post",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HealthFixRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dataset Analysis Preview Datasets  Dataset Id  Analysis Preview Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/datasets/{dataset_id}/health/fix": {
       "post": {
         "summary": "Dataset Health Fix",
@@ -2709,6 +2803,14 @@
               }
             ],
             "title": "Model"
+          },
+          "fixes": {
+            "items": {
+              "$ref": "#/components/schemas/HealthFixItem"
+            },
+            "type": "array",
+            "title": "Fixes",
+            "default": []
           }
         },
         "type": "object",
