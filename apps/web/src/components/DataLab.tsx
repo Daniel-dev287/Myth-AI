@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  BarChart3, Brain, Code2, Database, Eye, FileText, FlaskConical, GitBranch, HeartPulse, Play, RefreshCw, ShieldCheck, Sparkles, Trash2, Upload,
+  BarChart3, Brain, Code2, Database, Eye, FileText, FlaskConical, GitBranch, Play, RefreshCw, ShieldCheck, Sparkles, Trash2, Upload,
 } from "lucide-react";
 import LineagePanel from "./LineagePanel";
 import Markdown from "./Markdown";
@@ -10,9 +10,10 @@ import ReportCard from "./ReportCard";
 import { EmptyState, ErrorBanner, FriendlyError, Notice, SectionCard, Spinner, StatCard, VerificationBadge } from "./ui";
 import {
   api, artifactUrl, BTN_DANGER, BTN_PRIMARY, BTN_SECONDARY, CARD, formatDate, formatNumber, INPUT, LABEL, postJson,
-  type ChartItem, type DataHealthReport, type DatasetDetail, type DatasetItem, type HealthFixResult,
-  type LatestML, type LatestRefinery, type MLEvaluationResult, type MLModelResult, type MLRecommendation,
-  type MLResult, type RefineryResult, type ReportItem, type SandboxOutput, type Verification,
+  type ChartItem, type AnalysisPreview, type DataAnalysisReport, type DatasetDetail, type DatasetItem,
+  type HealthFixResult, type LatestML, type LatestRefinery, type MLEvaluationResult, type MLModelResult,
+  type MLRecommendation, type MLResult, type RefineryResult, type ReportItem, type SandboxOutput,
+  type Verification,
 } from "@/lib/api";
 
 type SubTab = "ringkasan" | "grafik" | "automl" | "refinery" | "lineage" | "sandbox" | "laporan";
@@ -373,12 +374,15 @@ export default function DataLab() {
   const [mlRunning, setMlRunning] = useState(false);
   const [mlError, setMlError] = useState("");
   const [mlErrorObj, setMlErrorObj] = useState<Error | null>(null);
-  const [health, setHealth] = useState<DataHealthReport | null>(null);
-  const [healthLoading, setHealthLoading] = useState(false);
-  const [healthError, setHealthError] = useState("");
+  const [analysis, setAnalysis] = useState<DataAnalysisReport | null>(null);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState("");
   const [selectedFixes, setSelectedFixes] = useState<Set<string>>(new Set());
   const [applyingFixes, setApplyingFixes] = useState(false);
   const [fixNotice, setFixNotice] = useState("");
+  const [preview, setPreview] = useState<AnalysisPreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
   const [evalFile, setEvalFile] = useState<File | null>(null);
   const [evalRunning, setEvalRunning] = useState(false);
   const [evalResult, setEvalResult] = useState<MLEvaluationResult | null>(null);
@@ -522,38 +526,39 @@ export default function DataLab() {
     }
   }, [selectedId]);
 
+  const loadAnalysis = useCallback(async () => {
+    if (!selectedId) return;
+    setAnalysisLoading(true);
+    setAnalysisError("");
+    try {
+      const a = await api<DataAnalysisReport>(`/datasets/${selectedId}/analysis`);
+      setAnalysis(a);
+      setPreview(null);
+      setPreviewError("");
+      const defaults = new Set<string>();
+      for (const issue of a.issues) {
+        if (issue.fixes.length > 0) defaults.add(`${issue.id}:${issue.fixes[0].id}`);
+      }
+      setSelectedFixes(defaults);
+      if (a.suggested_target) setRefTarget((prev) => prev || a.suggested_target || "");
+    } catch (e) {
+      setAnalysis(null);
+      setAnalysisError(e instanceof Error ? e.message : "Gagal memuat analisis dataset");
+    } finally {
+      setAnalysisLoading(false);
+    }
+  }, [selectedId]);
+
   useEffect(() => {
     if (!selectedId) {
-      setHealth(null);
+      setAnalysis(null);
+      setPreview(null);
       setSelectedFixes(new Set());
       setFixNotice("");
       return;
     }
-    let cancelled = false;
-    setHealthLoading(true);
-    setHealthError("");
-    api<DataHealthReport>(`/datasets/${selectedId}/health`)
-      .then((h) => {
-        if (cancelled) return;
-        setHealth(h);
-        const defaults = new Set<string>();
-        for (const issue of h.issues) {
-          if (issue.fixes.length > 0) defaults.add(`${issue.id}:${issue.fixes[0].id}`);
-        }
-        setSelectedFixes(defaults);
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        setHealth(null);
-        setHealthError(e instanceof Error ? e.message : "Gagal memuat pemeriksaan kesehatan data");
-      })
-      .finally(() => {
-        if (!cancelled) setHealthLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedId]);
+    void loadAnalysis();
+  }, [selectedId, loadAnalysis]);
 
   const toggleFix = useCallback((key: string) => {
     setSelectedFixes((prev) => {
@@ -564,10 +569,22 @@ export default function DataLab() {
     });
   }, []);
 
+  const selectedFixesList = useCallback(
+    () =>
+      Array.from(selectedFixes)
+        .map((key) => {
+          const [issue_id, fix_id] = key.split(":");
+          return issue_id && fix_id ? { issue_id, fix_id } : null;
+        })
+        .filter((f): f is { issue_id: string; fix_id: string } => f !== null),
+    [selectedFixes],
+  );
+
+  // Jalur cepat: terapkan perbaikan dari error ramah (mis. tombol di Auto-ML).
   const applyHealthFixes = useCallback(async (keys: string[]) => {
     if (!selectedId || keys.length === 0) return;
     setApplyingFixes(true);
-    setHealthError("");
+    setAnalysisError("");
     setFixNotice("");
     try {
       const fixes = keys
@@ -577,24 +594,40 @@ export default function DataLab() {
         })
         .filter((f): f is { issue_id: string; fix_id: string } => f !== null);
       const res = await postJson<HealthFixResult>(`/datasets/${selectedId}/health/fix`, { fixes });
-      setHealth(res.remaining_report);
       setFixNotice(res.summary);
-      const defaults = new Set<string>();
-      for (const issue of res.remaining_report.issues) {
-        if (issue.fixes.length > 0) defaults.add(`${issue.id}:${issue.fixes[0].id}`);
-      }
-      setSelectedFixes(defaults);
       await refreshDatasetDetail();
+      await loadAnalysis();
       const suggestedTime = res.remaining_report.suggested_time_column;
       if (suggestedTime) {
         setMlTimeColumn((prev) => (prev && prev !== suggestedTime ? prev : suggestedTime));
       }
     } catch (e) {
-      setHealthError(e instanceof Error ? e.message : "Gagal menerapkan perbaikan data");
+      setAnalysisError(e instanceof Error ? e.message : "Gagal menerapkan perbaikan data");
     } finally {
       setApplyingFixes(false);
     }
-  }, [selectedId, refreshDatasetDetail]);
+  }, [selectedId, refreshDatasetDetail, loadAnalysis]);
+
+  // Langkah 2 Olah Data: pratinjau before/after tanpa menyimpan apa pun.
+  const runPreview = useCallback(async () => {
+    if (!selectedId) return;
+    const fixes = selectedFixesList();
+    if (fixes.length === 0) {
+      setPreviewError("Pilih minimal satu perbaikan dulu.");
+      return;
+    }
+    setPreviewLoading(true);
+    setPreviewError("");
+    setPreview(null);
+    try {
+      const res = await postJson<AnalysisPreview>(`/datasets/${selectedId}/analysis/preview`, { fixes });
+      setPreview(res);
+    } catch (e) {
+      setPreviewError(e instanceof Error ? e.message : "Gagal membuat pratinjau");
+    } finally {
+      setPreviewLoading(false);
+    }
+  }, [selectedId, selectedFixesList]);
 
   const onUpload = async (file: File | null | undefined) => {
     if (!file) return;
@@ -746,6 +779,7 @@ export default function DataLab() {
     try {
       const result = await postJson<RefineryResult>(`/datasets/${selectedId}/refinery`, {
         target: refTarget || undefined, use_ai: refUseAi,
+        fixes: selectedFixesList(),
       });
       setRefinery({ result, target: result.target, run_id: result.run_id_db, created_at: new Date().toISOString() });
       setLineageRefresh((n) => n + 1);
@@ -756,6 +790,7 @@ export default function DataLab() {
         // profil lama tetap ditampilkan bila pemuatan ulang gagal
       }
       if (chartsForRef.current === selectedId) chartsForRef.current = "";
+      void loadAnalysis();
     } catch (e) {
       setRefError(e instanceof Error ? e.message : "Olah Data gagal");
     } finally {
@@ -896,75 +931,6 @@ export default function DataLab() {
       </div>
 
       {error && <ErrorBanner message={error} onClose={() => setError("")} />}
-
-      {selectedId && (health || healthLoading || healthError) && (
-        <div className={`${CARD} mt-4 space-y-3`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <HeartPulse className="h-4 w-4 text-emerald-300" aria-hidden />
-              Kesehatan Data
-            </h3>
-            {health && <span className="text-xs text-slate-400">{health.summary}</span>}
-          </div>
-          {healthLoading && <Spinner label="Memeriksa kesehatan data..." />}
-          {healthError && <ErrorBanner message={healthError} onClose={() => setHealthError("")} />}
-          {health && health.issues.length === 0 && (
-            <p className="text-sm text-emerald-300">
-              Semua terlihat baik — tidak ada masalah yang terdeteksi pada dataset ini.
-            </p>
-          )}
-          {health?.issues.map((issue) => (
-            <div key={issue.id} className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
-                    issue.severity === "error"
-                      ? "border-rose-400/25 bg-rose-400/10 text-rose-300"
-                      : issue.severity === "warning"
-                        ? "border-amber-400/25 bg-amber-400/10 text-amber-300"
-                        : "border-sky-400/25 bg-sky-400/10 text-sky-300"
-                  }`}
-                >
-                  {issue.title}
-                </span>
-                {issue.columns.length > 0 && (
-                  <span className="text-[11px] text-slate-500">Kolom: {issue.columns.join(", ")}</span>
-                )}
-              </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-slate-400">{issue.problem}</p>
-              {issue.fixes.length > 0 && (
-                <div className="mt-2 space-y-1.5">
-                  {issue.fixes.map((fix) => (
-                    <label key={fix.id} className="flex cursor-pointer items-start gap-2 text-xs text-slate-300">
-                      <input
-                        type="checkbox"
-                        checked={selectedFixes.has(`${issue.id}:${fix.id}`)}
-                        onChange={() => toggleFix(`${issue.id}:${fix.id}`)}
-                        className="mt-0.5 h-3.5 w-3.5 accent-cyan-400"
-                      />
-                      <span>
-                        <span className="font-medium text-slate-100">{fix.label}</span>
-                        {" — "}{fix.description}
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              )}
-            </div>
-          ))}
-          {fixNotice && <Notice>Perbaikan diterapkan: {fixNotice}</Notice>}
-          <div className="flex justify-end">
-            <button
-              type="button"
-              disabled={applyingFixes || selectedFixes.size === 0}
-              onClick={() => void applyHealthFixes(Array.from(selectedFixes))}
-              className={BTN_PRIMARY}
-            >
-              {applyingFixes ? "Menerapkan perbaikan..." : `Terapkan perbaikan (${selectedFixes.size})`}
-            </button>
-          </div>
-        </div>
-      )}
 
       {datasets.length === 0 && (
         <EmptyState icon={<Database className="h-8 w-8" aria-hidden />} title="Belum ada dataset di Data Lab">
@@ -1113,6 +1079,9 @@ export default function DataLab() {
 
           {subtab === "automl" && (
             <div className="space-y-4">
+              <Notice>
+                Tip: olah data dulu di tab <strong>Olah Data</strong> (analisis pola → pilih perbaikan → pratinjau) supaya Auto-ML memakai data yang lebih bersih.
+              </Notice>
               <SectionCard
                 title="Auto-ML"
                 subtitle="Validasi ilmiah: CV/stratified/temporal dengan test set terkunci, jenis masalah eksplisit, diagnostik statistik, dan confidence interval"
@@ -1667,24 +1636,198 @@ export default function DataLab() {
 
           {subtab === "refinery" && (
             <div className="space-y-4">
-              <SectionCard title="Olah Data (Refinery)" subtitle="Pembersihan otomatis, tokenisasi/TF-IDF kolom teks, feature importance, dan insight">
+              <SectionCard
+                title="Langkah 1 · Temukan Pola"
+                subtitle="Analisis otomatis saat dataset dipilih: keunikan tiap kolom, korelasi/pola antar kolom, dan masalah data"
+              >
+                {analysisLoading && <Spinner label="Menganalisis dataset..." />}
+                {analysisError && <ErrorBanner message={analysisError} onClose={() => setAnalysisError("")} />}
+                {analysis && (
+                  <div className="space-y-4">
+                    <p className="text-xs text-slate-400">{analysis.summary}</p>
+
+                    <div>
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Keunikan per kolom</h4>
+                      <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                        {analysis.columns.map((col) => (
+                          <div key={col.name} className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-mono text-sm text-slate-100">{col.name}</span>
+                              <span
+                                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                                  col.role === "waktu"
+                                    ? "border-sky-400/25 bg-sky-400/10 text-sky-300"
+                                    : col.role === "kandidat target/fitur"
+                                      ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-300"
+                                      : col.role === "kolom konstan"
+                                        ? "border-amber-400/25 bg-amber-400/10 text-amber-300"
+                                        : "border-slate-500/30 bg-slate-500/10 text-slate-300"
+                                }`}
+                              >
+                                {col.role}
+                              </span>
+                            </div>
+                            <p className="mt-1.5 text-xs leading-relaxed text-slate-400">{col.summary}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {(analysis.correlations.length > 0 || analysis.patterns.length > 0) && (
+                      <div>
+                        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Korelasi &amp; pola</h4>
+                        <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-slate-300">
+                          {analysis.correlations.map((c) => (
+                            <li key={`${c.a}|${c.b}`}>• {c.note}</li>
+                          ))}
+                          {analysis.patterns.map((p, i) => (
+                            <li key={`p-${i}`}>• {p}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {analysis.issues.length === 0 ? (
+                      <p className="text-sm text-emerald-300">Tidak ada masalah data terdeteksi — data siap diolah.</p>
+                    ) : (
+                      <div>
+                        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                          Masalah data ({analysis.issues.length})
+                        </h4>
+                        <div className="mt-2 space-y-2">
+                          {analysis.issues.map((issue) => (
+                            <div key={issue.id} className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                                    issue.severity === "error"
+                                      ? "border-rose-400/25 bg-rose-400/10 text-rose-300"
+                                      : issue.severity === "warning"
+                                        ? "border-amber-400/25 bg-amber-400/10 text-amber-300"
+                                        : "border-sky-400/25 bg-sky-400/10 text-sky-300"
+                                  }`}
+                                >
+                                  {issue.title}
+                                </span>
+                                {issue.columns.length > 0 && (
+                                  <span className="text-[11px] text-slate-500">Kolom: {issue.columns.join(", ")}</span>
+                                )}
+                              </div>
+                              <p className="mt-1.5 text-xs leading-relaxed text-slate-400">{issue.problem}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </SectionCard>
+
+              <SectionCard
+                title="Langkah 2 · Pilihanmu"
+                subtitle="Tidak ada yang diubah tanpa persetujuanmu — pilih perbaikan + target, pratinjau dulu sebelum menjalankan"
+              >
                 <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
                   <div>
-                    <label className={LABEL} htmlFor="ref-target">Target analisis (opsional)</label>
+                    <label className={LABEL} htmlFor="ref-target">Target analisis</label>
                     <select id="ref-target" value={refTarget} onChange={(e) => setRefTarget(e.target.value)} className={INPUT}>
                       <option value="">Deteksi otomatis oleh sistem</option>
                       {detail.columns.map((c) => <option key={c} value={c}>{c}</option>)}
                     </select>
+                    {analysis?.suggested_target && (
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Rekomendasi sistem: <span className="font-mono text-slate-300">{analysis.suggested_target}</span>
+                      </p>
+                    )}
                   </div>
-                  <button type="button" onClick={() => void runRefinery()} disabled={refRunning} className={BTN_PRIMARY}>
-                    {refRunning ? <RefreshCw className="h-4 w-4 animate-spin" aria-hidden /> : <FlaskConical className="h-4 w-4" aria-hidden />}
-                    {refRunning ? "Mengolah data..." : "Jalankan Olah Data"}
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void runPreview()}
+                      disabled={previewLoading || selectedFixes.size === 0}
+                      className={BTN_SECONDARY}
+                    >
+                      {previewLoading ? <RefreshCw className="h-4 w-4 animate-spin" aria-hidden /> : null}
+                      {previewLoading ? "Membuat pratinjau..." : "Pratinjau perubahan"}
+                    </button>
+                    <button type="button" onClick={() => void runRefinery()} disabled={refRunning} className={BTN_PRIMARY}>
+                      {refRunning ? <RefreshCw className="h-4 w-4 animate-spin" aria-hidden /> : <FlaskConical className="h-4 w-4" aria-hidden />}
+                      {refRunning ? "Mengolah data..." : "Jalankan Olah Data"}
+                    </button>
+                  </div>
                 </div>
+
+                {analysis && analysis.issues.some((i) => i.fixes.length > 0) && (
+                  <div className="mt-3 space-y-2">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Perbaikan yang diterapkan</p>
+                    {analysis.issues.filter((i) => i.fixes.length > 0).map((issue) => (
+                      <div key={issue.id} className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+                        <p className="text-xs font-medium text-slate-200">{issue.title}</p>
+                        <div className="mt-2 space-y-1.5">
+                          {issue.fixes.map((fix) => (
+                            <label key={fix.id} className="flex cursor-pointer items-start gap-2 text-xs text-slate-300">
+                              <input
+                                type="checkbox"
+                                checked={selectedFixes.has(`${issue.id}:${fix.id}`)}
+                                onChange={() => toggleFix(`${issue.id}:${fix.id}`)}
+                                className="mt-0.5 h-3.5 w-3.5 accent-cyan-400"
+                              />
+                              <span>
+                                <span className="font-medium text-slate-100">{fix.label}</span>
+                                {" — "}{fix.description}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <label className="mt-3 flex items-center gap-2 text-xs text-slate-300">
                   <input type="checkbox" checked={refUseAi} onChange={(e) => setRefUseAi(e.target.checked)} className="h-4 w-4 accent-cyan-500" />
                   Buat insight naratif dengan AI (9Router) — komputasi tetap deterministik
                 </label>
+
+                {previewError && <div className="mt-3"><ErrorBanner message={previewError} onClose={() => setPreviewError("")} /></div>}
+                {preview && (
+                  <div className="mt-3 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.04] p-3">
+                    <p className="text-xs font-semibold text-slate-100">
+                      Pratinjau perubahan (belum disimpan)
+                    </p>
+                    <p className="mt-1 text-xs text-slate-400">
+                      Baris {formatNumber(preview.before.rows)} → {formatNumber(preview.after.rows)} ·
+                      Kolom {formatNumber(preview.before.cols)} → {formatNumber(preview.after.cols)}
+                    </p>
+                    <ul className="mt-2 space-y-1 text-xs leading-relaxed text-slate-300">
+                      {preview.changes.map((c, i) => <li key={i}>• {c}</li>)}
+                    </ul>
+                    {preview.sample.length > 0 && (
+                      <div className="mt-2 overflow-x-auto rounded-lg border border-white/[0.06]">
+                        <table className="w-full text-left text-[11px] text-slate-300">
+                          <thead className="bg-white/[0.03] text-slate-400">
+                            <tr>
+                              {Object.keys(preview.sample[0]).map((k) => (
+                                <th key={k} className="whitespace-nowrap px-2 py-1.5 font-medium">{k}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {preview.sample.map((row, i) => (
+                              <tr key={i} className="border-t border-white/[0.04]">
+                                {Object.keys(preview.sample[0]).map((k) => (
+                                  <td key={k} className="whitespace-nowrap px-2 py-1.5">{String(row[k] ?? "—")}</td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {fixNotice && <div className="mt-3"><Notice>Perbaikan diterapkan: {fixNotice}</Notice></div>}
                 {refError && <div className="mt-3"><ErrorBanner message={refError} onClose={() => setRefError("")} /></div>}
               </SectionCard>
 
@@ -1741,6 +1884,21 @@ export default function DataLab() {
                         <ul className="space-y-1">{refResult.notes.map((n, i) => <li key={i}>• {n}</li>)}</ul>
                       </div>
                     )}
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (refResult.target) setMlTarget(refResult.target);
+                          changeSubtab("automl");
+                        }}
+                        className={BTN_SECONDARY}
+                      >
+                        Lanjut ke Auto-ML →
+                      </button>
+                      <span className="self-center text-[11px] text-slate-500">
+                        Target otomatis terisi di form Auto-ML.
+                      </span>
+                    </div>
                   </SectionCard>
 
                   {refResult.importance?.ok && (

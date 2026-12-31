@@ -216,6 +216,7 @@ export type RefineryResult = {
   importance: { ok: boolean; error?: string; features: { feature: string; importance: number; group?: string }[]; target?: string; task?: string; chart?: string };
   insight: { content: string; steps: Record<string, unknown>[]; figures: ChartItem[]; model: string; error: string | null };
   notes: string[]; run_id_db?: number; reproducibility?: ReproInfo | null; dataset_version?: DatasetVersion | null;
+  applied_fixes?: HealthFixApplied[];
 };
 export type LatestRefinery = { run_id?: number; target?: string; created_at?: string; result: RefineryResult | null; reproducibility?: ReproInfo | null };
 export type SandboxOutput = { ok: boolean; stdout: string; error: string; figures: string[]; elapsed: number };
@@ -264,6 +265,25 @@ export type HealthFixResult = {
   profile: Record<string, unknown>;
   dataset_version: { version_number: number; change_type: string } | null;
   remaining_report: DataHealthReport;
+};
+export type DataAnalysisColumn = {
+  name: string; kind: string; role: string;
+  unique: number; unique_pct: number; missing: number; missing_pct: number;
+  summary: string;
+};
+export type DataAnalysisCorrelation = { a: string; b: string; r: number; strength: string; note: string };
+export type DataAnalysisReport = {
+  dataset_id: string | null; name?: string; rows: number; cols: number;
+  columns: DataAnalysisColumn[]; correlations: DataAnalysisCorrelation[];
+  patterns: string[]; issues: DataHealthIssue[];
+  suggested_target: string | null; suggested_time_column: string | null;
+  summary: string;
+};
+export type AnalysisPreview = {
+  before: { rows: number; cols: number; columns: string[] };
+  after: { rows: number; cols: number; columns: string[] };
+  changes: string[];
+  sample: Record<string, unknown>[];
 };
 export type FriendlyErrorInfo = {
   message: string; suggestion?: string;
