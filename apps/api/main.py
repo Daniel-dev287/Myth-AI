@@ -23,6 +23,7 @@ import myth_store
 from datalab import automl as dl_automl
 from datalab import charts as dl_charts
 from datalab import config as dl_config
+from datalab import data_health as dl_data_health
 from datalab import data_utils
 from datalab import problem_types as dl_problem_types
 from datalab import refinery as dl_refinery
@@ -204,6 +205,15 @@ class RefineryRequest(BaseModel):
     model: Optional[str] = None
 
 
+class HealthFixItem(BaseModel):
+    issue_id: str
+    fix_id: str
+
+
+class HealthFixRequest(BaseModel):
+    fixes: List[HealthFixItem] = []
+
+
 class SandboxRequest(BaseModel):
     code: str
 
@@ -231,6 +241,14 @@ def _load_dataset(dataset_id: str):
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Gagal memuat dataset: {exc}") from exc
     return row, df
+
+
+def _value_error_http(exc: ValueError) -> HTTPException:
+    """Ubah ValueError menjadi HTTP 400; pesan umum dipetakan ke struktur ramah UI."""
+    msg = str(exc)
+    friendly = dl_data_health.friendly_error(msg)
+    detail: Any = friendly if friendly else msg
+    return HTTPException(status_code=400, detail=detail)
 
 
 def _dataset_evidence(row: Dict[str, Any], df, summary: str = "") -> Dict[str, Any]:
@@ -474,6 +492,77 @@ def delete_dataset(dataset_id: str) -> Dict[str, Any]:
         pass
     myth_store.delete_dataset(dataset_id)
     return {"deleted": True, "id": dataset_id}
+
+
+@app.get("/datasets/{dataset_id}/health")
+def dataset_health(dataset_id: str) -> Dict[str, Any]:
+    """Pemeriksaan kesehatan dataset untuk Data Lab ramah pemula."""
+    row, df = _load_dataset(dataset_id)
+    report = dl_data_health.inspect_dataset(df, dataset_id=row["id"])
+    report["name"] = row.get("name") or ""
+    return report
+
+
+@app.post("/datasets/{dataset_id}/health/fix")
+def dataset_health_fix(dataset_id: str, req: HealthFixRequest) -> Dict[str, Any]:
+    """Terapkan perbaikan kesehatan dataset yang dipilih pengguna.
+
+    Hasil tersimpan sebagai file baru, row dataset diperbarui (upsert), dan
+    didaftarkan sebagai versi lineage baru (change_type=data_health_fix).
+    """
+    row, df = _load_dataset(dataset_id)
+    applied: List[Dict[str, Any]] = []
+    for item in req.fixes:
+        issue_id = str(item.issue_id or "").strip()
+        fix_id = str(item.fix_id or "").strip()
+        if not issue_id or not fix_id:
+            raise HTTPException(status_code=400, detail="issue_id dan fix_id wajib diisi.")
+        try:
+            df, description = dl_data_health.apply_fix(df, issue_id, fix_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        applied.append({"issue_id": issue_id, "fix_id": fix_id, "description": description})
+    if not applied:
+        raise HTTPException(status_code=400, detail="Pilih minimal satu perbaikan untuk diterapkan.")
+    df = df.reset_index(drop=True)
+    rows, cols = int(len(df)), int(len(df.columns))
+    profile = data_utils.profile_dataframe(df)
+    dl_config.ensure_dirs()
+    out_path = dl_config.DATA_DIR / f"{row['id']}_health_{int(time.time())}.csv"
+    df.to_csv(out_path, index=False)
+    sha = hashlib.sha256(out_path.read_bytes()).hexdigest()
+    ok = myth_store.save_dataset(
+        id=row["id"], name=row.get("name") or "dataset.csv", path=str(out_path), sha256=sha,
+        rows=rows, cols=cols, profile=profile,
+    )
+    if not ok:
+        out_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=503, detail="MySQL tidak tersedia untuk menyimpan hasil perbaikan.")
+    summary = "; ".join(a["description"] for a in applied)
+    version = None
+    try:
+        version = research_lineage.public_version(research_lineage.register_derived_version(
+            dataset_id=row["id"], source_file=out_path, change_type="data_health_fix",
+            change_summary=f"Perbaikan otomatis data: {summary}",
+            params={"fixes": applied}, source_run_type="data_health",
+            rows=rows, cols=cols, profile=profile,
+        ))
+    except Exception:
+        logger.warning("Gagal mendaftarkan versi hasil perbaikan data", exc_info=True)
+    _log_lineage(
+        row["id"], "data_health_fix", f"Perbaikan data otomatis: {summary}.",
+        params={"fixes": applied}, source_run_type="data_health",
+        rows_after=rows, cols_after=cols,
+    )
+    return {
+        "applied": applied,
+        "summary": summary,
+        "rows": rows,
+        "cols": cols,
+        "profile": profile,
+        "dataset_version": version,
+        "remaining_report": dl_data_health.inspect_dataset(df, dataset_id=row["id"]),
+    }
 
 
 @app.post("/chat")
@@ -877,7 +966,7 @@ def dataset_automl_recommendation(
     try:
         rec = dl_problem_types.recommend_problem_type(df, target, (time_column or "").strip() or None)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _value_error_http(exc) from exc
     rec["available_algorithms"] = {
         task: dl_automl.available_algorithms(task) for task in dl_problem_types.PROBLEM_TYPES
     }
@@ -926,7 +1015,7 @@ def dataset_automl(dataset_id: str, req: AutoMLRequest) -> Dict[str, Any]:
             purge_gap=req.purge_gap,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _value_error_http(exc) from exc
     except Exception as exc:
         logger.exception("Auto-ML gagal")
         raise HTTPException(status_code=500, detail=f"Auto-ML gagal: {exc}") from exc
@@ -1044,7 +1133,7 @@ async def dataset_automl_evaluate(dataset_id: str, file: UploadFile = File(...))
         try:
             evaluation = dl_automl.evaluate_additional_data(extra_df, result)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise _value_error_http(exc) from exc
         except Exception as exc:
             logger.exception("Evaluasi data tambahan gagal")
             raise HTTPException(status_code=500, detail=f"Evaluasi data tambahan gagal: {exc}") from exc
@@ -1080,7 +1169,7 @@ def dataset_refinery(dataset_id: str, req: RefineryRequest) -> Dict[str, Any]:
             model=requested_model, use_ai=req.use_ai, dataset_id=row["id"],
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _value_error_http(exc) from exc
     except Exception as exc:
         logger.exception("Olah Data gagal")
         raise HTTPException(status_code=500, detail=f"Olah Data gagal: {exc}") from exc
@@ -1218,7 +1307,7 @@ def create_report(dataset_id: str, req: ReportRequest) -> Dict[str, Any]:
             dataset_name=row.get("name", "dataset"), figures=figures, dataset_id=row["id"],
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _value_error_http(exc) from exc
     except Exception as exc:
         logger.exception("Laporan gagal dibuat")
         raise HTTPException(status_code=500, detail=f"Gagal membuat laporan: {exc}") from exc
@@ -1427,7 +1516,7 @@ def restore_dataset_version(dataset_id: str, version_id: int) -> Dict[str, Any]:
     try:
         restored = research_lineage.restore_version(dataset_id, version_id)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _value_error_http(exc) from exc
     if not restored:
         raise HTTPException(status_code=404, detail="Versi dataset tidak ditemukan.")
     lineage = research_lineage.lineage_payload(dataset_id)
@@ -1504,7 +1593,7 @@ def research_manifest_replay(manifest_id: int) -> Dict[str, Any]:
     try:
         return research_repro.replay_manifest(record)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _value_error_http(exc) from exc
     except Exception as exc:
         logger.exception("Replay manifest gagal")
         raise HTTPException(status_code=500, detail=f"Replay gagal: {exc}") from exc
