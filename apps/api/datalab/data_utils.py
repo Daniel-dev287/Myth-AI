@@ -189,7 +189,10 @@ def _looks_like_date_strings(sample: pd.Series) -> bool:
         return False
     has_sep = s.str.contains(r"[-/:]", regex=True).mean() >= 0.8
     has_digit = s.str.contains(r"\d", regex=True).mean() >= 0.9
-    return bool(has_sep and has_digit)
+    # Wajib ada >=2 kelompok angka (mis. 2024-01-15, 15/01/2024) supaya kode
+    # pendek seperti "ST-01" tidak dianggap tanggal.
+    has_groups = (s.str.count(r"\d+") >= 2).mean() >= 0.8
+    return bool(has_sep and has_digit and has_groups)
 
 
 def detect_column_types(df: pd.DataFrame) -> dict[str, list[str]]:

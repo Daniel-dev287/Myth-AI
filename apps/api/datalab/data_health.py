@@ -134,6 +134,11 @@ def _detect_duplicate_timestamps(df: pd.DataFrame) -> Optional[Issue]:
         parsed = pd.to_datetime(df[col], errors="coerce", format="mixed")
         if parsed.notna().mean() < 0.8:
             continue
+        # Sanitasi: buang kolom yang hasilnya tanggal absurd (mis. tahun 0001
+        # dari kode pendek seperti "ST-01") supaya duplikat palsu tidak terdeteksi.
+        years = parsed.dt.year.dropna()
+        if years.empty or float(((years >= 1900) & (years <= 2100)).mean()) < 0.8:
+            continue
         dup = int(parsed.duplicated().sum())
         if dup > 0:
             flagged[col] = dup

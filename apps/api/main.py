@@ -24,6 +24,7 @@ from datalab import automl as dl_automl
 from datalab import charts as dl_charts
 from datalab import config as dl_config
 from datalab import data_health as dl_data_health
+from datalab import dataset_analysis as dl_dataset_analysis
 from datalab import data_utils
 from datalab import problem_types as dl_problem_types
 from datalab import refinery as dl_refinery
@@ -199,18 +200,19 @@ class AutoMLRequest(BaseModel):
     purge_gap: int = 0
 
 
-class RefineryRequest(BaseModel):
-    target: Optional[str] = None
-    use_ai: bool = False
-    model: Optional[str] = None
-
-
 class HealthFixItem(BaseModel):
     issue_id: str
     fix_id: str
 
 
 class HealthFixRequest(BaseModel):
+    fixes: List[HealthFixItem] = []
+
+
+class RefineryRequest(BaseModel):
+    target: Optional[str] = None
+    use_ai: bool = False
+    model: Optional[str] = None
     fixes: List[HealthFixItem] = []
 
 
@@ -501,6 +503,30 @@ def dataset_health(dataset_id: str) -> Dict[str, Any]:
     report = dl_data_health.inspect_dataset(df, dataset_id=row["id"])
     report["name"] = row.get("name") or ""
     return report
+
+
+@app.get("/datasets/{dataset_id}/analysis")
+def dataset_analysis(dataset_id: str) -> Dict[str, Any]:
+    """Analisis otomatis untuk Olah Data ramah pemula.
+
+    Langkah 1 'Temukan Pola': keunikan per kolom, korelasi/pola antar kolom,
+    masalah + saran perbaikan, serta rekomendasi target dan kolom waktu.
+    """
+    row, df = _load_dataset(dataset_id)
+    report = dl_dataset_analysis.analyze_dataset(df, dataset_id=row["id"])
+    report["name"] = row.get("name") or ""
+    return report
+
+
+@app.post("/datasets/{dataset_id}/analysis/preview")
+def dataset_analysis_preview(dataset_id: str, req: HealthFixRequest) -> Dict[str, Any]:
+    """Pratinjau before/after perbaikan terpilih tanpa menyimpan apa pun."""
+    row, df = _load_dataset(dataset_id)
+    fixes = [{"issue_id": f.issue_id, "fix_id": f.fix_id} for f in req.fixes]
+    try:
+        return dl_dataset_analysis.preview_transforms(df, fixes)
+    except ValueError as exc:
+        raise _value_error_http(exc) from exc
 
 
 @app.post("/datasets/{dataset_id}/health/fix")
@@ -1163,6 +1189,15 @@ def dataset_refinery(dataset_id: str, req: RefineryRequest) -> Dict[str, Any]:
     started_perf = time.perf_counter()
     dataset_version = _lineage_version_for(row)
     requested_model = (req.model or dl_config.AI_MODEL) if req.use_ai else req.model
+    applied_fixes: List[Dict[str, Any]] = []
+    try:
+        for item in req.fixes:
+            df, description = dl_data_health.apply_fix(df, item.issue_id, item.fix_id)
+            applied_fixes.append({
+                "issue_id": item.issue_id, "fix_id": item.fix_id, "description": description,
+            })
+    except ValueError as exc:
+        raise _value_error_http(exc) from exc
     try:
         result = dl_refinery.run_refinery(
             dataset=row, df=df, summary=data_utils.summarize_dataframe(df), target=target,
@@ -1173,6 +1208,8 @@ def dataset_refinery(dataset_id: str, req: RefineryRequest) -> Dict[str, Any]:
     except Exception as exc:
         logger.exception("Olah Data gagal")
         raise HTTPException(status_code=500, detail=f"Olah Data gagal: {exc}") from exc
+    if applied_fixes:
+        result["applied_fixes"] = applied_fixes
     run_id = myth_store.save_refinery_run(dataset_id=row["id"], target=result.get("target", ""), results=result)
     result["run_id_db"] = run_id
     finished_at = datetime.now(timezone.utc).isoformat()
@@ -1181,6 +1218,7 @@ def dataset_refinery(dataset_id: str, req: RefineryRequest) -> Dict[str, Any]:
         "target": result.get("target"), "requested_target": target,
         "use_ai": req.use_ai, "model": requested_model or None,
         "dataset_name": row.get("name") or "",
+        "fixes": applied_fixes,
     }
     charts = []
     imp = result.get("importance") or {}
@@ -1210,7 +1248,7 @@ def dataset_refinery(dataset_id: str, req: RefineryRequest) -> Dict[str, Any]:
                 params={
                     "target": result.get("target"), "target_source": result.get("target_source"),
                     "cleaning": result.get("cleaning") or {}, "use_ai": req.use_ai,
-                    "run_id": run_id,
+                    "run_id": run_id, "fixes": applied_fixes,
                 },
                 source_run_type="refinery", source_run_id=str(run_id or ""),
             )
