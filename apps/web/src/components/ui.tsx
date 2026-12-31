@@ -1,9 +1,10 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, Info, Loader2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Info, Loader2, Wrench } from "lucide-react";
 import type { ReactNode } from "react";
 import {
-  CARD, CLAIM_STATUS_STYLE, LEVEL_STYLE, UNCERTAINTY_STYLE, type ClaimItem, type Verification,
+  CARD, CLAIM_STATUS_STYLE, LEVEL_STYLE, UNCERTAINTY_STYLE, FriendlyApiError,
+  type ClaimItem, type FriendlyErrorInfo, type Verification,
 } from "@/lib/api";
 
 export function Spinner({ label }: { label?: string }) {
@@ -21,6 +22,47 @@ export function ErrorBanner({ message, onClose }: { message: string; onClose?: (
     <div className="flex items-start gap-2.5 rounded-xl border border-rose-400/25 bg-rose-500/[0.08] px-4 py-3 text-sm text-rose-200">
       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" aria-hidden />
       <p className="flex-1 whitespace-pre-wrap leading-relaxed">{message}</p>
+      {onClose && (
+        <button type="button" onClick={onClose} className="shrink-0 text-xs text-rose-300 underline underline-offset-2 hover:text-rose-100" aria-label="Tutup pesan galat">
+          Tutup
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function FriendlyError({ error, onClose, onAutoFix, fixing }: {
+  error: Error | string | null;
+  onClose?: () => void;
+  onAutoFix?: (fixes: NonNullable<FriendlyErrorInfo["fixes"]>) => void;
+  fixing?: boolean;
+}) {
+  if (!error) return null;
+  const message = typeof error === "string" ? error : error.message;
+  const info = error instanceof FriendlyApiError ? error.friendly : null;
+  const fixes = info?.fixes ?? [];
+  return (
+    <div className="flex items-start gap-2.5 rounded-xl border border-rose-400/25 bg-rose-500/[0.08] px-4 py-3 text-sm text-rose-200">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" aria-hidden />
+      <div className="flex-1 space-y-2">
+        <p className="whitespace-pre-wrap leading-relaxed">{message}</p>
+        {info?.suggestion && (
+          <p className="leading-relaxed text-slate-300">
+            <span className="font-medium text-slate-100">Saran: </span>{info.suggestion}
+          </p>
+        )}
+        {fixes.length > 0 && onAutoFix && (
+          <button
+            type="button"
+            disabled={fixing}
+            onClick={() => onAutoFix(fixes)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300/30 bg-rose-400/10 px-3 py-1.5 text-xs font-medium text-rose-100 transition hover:bg-rose-400/20 disabled:opacity-50"
+          >
+            <Wrench className="h-3.5 w-3.5" aria-hidden />
+            {fixing ? "Menerapkan perbaikan..." : "Perbaiki otomatis"}
+          </button>
+        )}
+      </div>
       {onClose && (
         <button type="button" onClick={onClose} className="shrink-0 text-xs text-rose-300 underline underline-offset-2 hover:text-rose-100" aria-label="Tutup pesan galat">
           Tutup

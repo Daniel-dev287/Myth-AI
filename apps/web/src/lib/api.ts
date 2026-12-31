@@ -247,6 +247,38 @@ export type HealthInfo = {
 };
 export type AppSettings = { default_provider: string; default_model: string; chart_theme: string };
 
+export type DataHealthFix = { id: string; label: string; description: string };
+export type DataHealthIssue = {
+  id: string; title: string; problem: string;
+  severity: "info" | "warning" | "error";
+  columns: string[]; details: Record<string, unknown>; fixes: DataHealthFix[];
+};
+export type DataHealthReport = {
+  dataset_id: string | null; name?: string; rows: number; cols: number;
+  issues: DataHealthIssue[]; suggested_target: string | null;
+  suggested_time_column: string | null; summary: string;
+};
+export type HealthFixApplied = { issue_id: string; fix_id: string; description: string };
+export type HealthFixResult = {
+  applied: HealthFixApplied[]; summary: string; rows: number; cols: number;
+  profile: Record<string, unknown>;
+  dataset_version: { version_number: number; change_type: string } | null;
+  remaining_report: DataHealthReport;
+};
+export type FriendlyErrorInfo = {
+  message: string; suggestion?: string;
+  fixes?: { issue_id: string; fix_id: string; label?: string }[];
+};
+
+export class FriendlyApiError extends Error {
+  friendly: FriendlyErrorInfo;
+  constructor(message: string, friendly: FriendlyErrorInfo) {
+    super(message);
+    this.name = "FriendlyApiError";
+    this.friendly = friendly;
+  }
+}
+
 export const API_PREFIX = "/api";
 export const UNAUTHORIZED_EVENT = "myth:unauthorized";
 
@@ -268,13 +300,19 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     let detail = `Permintaan gagal (${res.status})`;
+    let friendly: FriendlyErrorInfo | null = null;
     try {
       const data = (await res.json()) as { detail?: unknown };
       if (typeof data.detail === "string") detail = data.detail;
-      else if (data.detail) detail = JSON.stringify(data.detail);
+      else if (data.detail && typeof data.detail === "object") {
+        const d = data.detail as FriendlyErrorInfo;
+        if (typeof d.message === "string") friendly = d;
+        else detail = JSON.stringify(data.detail);
+      }
     } catch {
       // respons bukan JSON
     }
+    if (friendly) throw new FriendlyApiError(friendly.message || detail, friendly);
     throw new Error(detail);
   }
   return (await res.json()) as T;

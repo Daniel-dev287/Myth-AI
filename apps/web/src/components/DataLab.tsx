@@ -2,17 +2,17 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  BarChart3, Brain, Code2, Database, Eye, FileText, FlaskConical, GitBranch, Play, RefreshCw, ShieldCheck, Sparkles, Trash2, Upload,
+  BarChart3, Brain, Code2, Database, Eye, FileText, FlaskConical, GitBranch, HeartPulse, Play, RefreshCw, ShieldCheck, Sparkles, Trash2, Upload,
 } from "lucide-react";
 import LineagePanel from "./LineagePanel";
 import Markdown from "./Markdown";
 import ReportCard from "./ReportCard";
-import { EmptyState, ErrorBanner, Notice, SectionCard, Spinner, StatCard, VerificationBadge } from "./ui";
+import { EmptyState, ErrorBanner, FriendlyError, Notice, SectionCard, Spinner, StatCard, VerificationBadge } from "./ui";
 import {
   api, artifactUrl, BTN_DANGER, BTN_PRIMARY, BTN_SECONDARY, CARD, formatDate, formatNumber, INPUT, LABEL, postJson,
-  type ChartItem, type DatasetDetail, type DatasetItem, type LatestML, type LatestRefinery, type MLEvaluationResult,
-  type MLModelResult, type MLRecommendation, type MLResult, type RefineryResult, type ReportItem,
-  type SandboxOutput, type Verification,
+  type ChartItem, type DataHealthReport, type DatasetDetail, type DatasetItem, type HealthFixResult,
+  type LatestML, type LatestRefinery, type MLEvaluationResult, type MLModelResult, type MLRecommendation,
+  type MLResult, type RefineryResult, type ReportItem, type SandboxOutput, type Verification,
 } from "@/lib/api";
 
 type SubTab = "ringkasan" | "grafik" | "automl" | "refinery" | "lineage" | "sandbox" | "laporan";
@@ -372,6 +372,13 @@ export default function DataLab() {
   const [mlAlgos, setMlAlgos] = useState("");
   const [mlRunning, setMlRunning] = useState(false);
   const [mlError, setMlError] = useState("");
+  const [mlErrorObj, setMlErrorObj] = useState<Error | null>(null);
+  const [health, setHealth] = useState<DataHealthReport | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
+  const [healthError, setHealthError] = useState("");
+  const [selectedFixes, setSelectedFixes] = useState<Set<string>>(new Set());
+  const [applyingFixes, setApplyingFixes] = useState(false);
+  const [fixNotice, setFixNotice] = useState("");
   const [evalFile, setEvalFile] = useState<File | null>(null);
   const [evalRunning, setEvalRunning] = useState(false);
   const [evalResult, setEvalResult] = useState<MLEvaluationResult | null>(null);
@@ -515,6 +522,80 @@ export default function DataLab() {
     }
   }, [selectedId]);
 
+  useEffect(() => {
+    if (!selectedId) {
+      setHealth(null);
+      setSelectedFixes(new Set());
+      setFixNotice("");
+      return;
+    }
+    let cancelled = false;
+    setHealthLoading(true);
+    setHealthError("");
+    api<DataHealthReport>(`/datasets/${selectedId}/health`)
+      .then((h) => {
+        if (cancelled) return;
+        setHealth(h);
+        const defaults = new Set<string>();
+        for (const issue of h.issues) {
+          if (issue.fixes.length > 0) defaults.add(`${issue.id}:${issue.fixes[0].id}`);
+        }
+        setSelectedFixes(defaults);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setHealth(null);
+        setHealthError(e instanceof Error ? e.message : "Gagal memuat pemeriksaan kesehatan data");
+      })
+      .finally(() => {
+        if (!cancelled) setHealthLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId]);
+
+  const toggleFix = useCallback((key: string) => {
+    setSelectedFixes((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const applyHealthFixes = useCallback(async (keys: string[]) => {
+    if (!selectedId || keys.length === 0) return;
+    setApplyingFixes(true);
+    setHealthError("");
+    setFixNotice("");
+    try {
+      const fixes = keys
+        .map((key) => {
+          const [issue_id, fix_id] = key.split(":");
+          return issue_id && fix_id ? { issue_id, fix_id } : null;
+        })
+        .filter((f): f is { issue_id: string; fix_id: string } => f !== null);
+      const res = await postJson<HealthFixResult>(`/datasets/${selectedId}/health/fix`, { fixes });
+      setHealth(res.remaining_report);
+      setFixNotice(res.summary);
+      const defaults = new Set<string>();
+      for (const issue of res.remaining_report.issues) {
+        if (issue.fixes.length > 0) defaults.add(`${issue.id}:${issue.fixes[0].id}`);
+      }
+      setSelectedFixes(defaults);
+      await refreshDatasetDetail();
+      const suggestedTime = res.remaining_report.suggested_time_column;
+      if (suggestedTime) {
+        setMlTimeColumn((prev) => (prev && prev !== suggestedTime ? prev : suggestedTime));
+      }
+    } catch (e) {
+      setHealthError(e instanceof Error ? e.message : "Gagal menerapkan perbaikan data");
+    } finally {
+      setApplyingFixes(false);
+    }
+  }, [selectedId, refreshDatasetDetail]);
+
   const onUpload = async (file: File | null | undefined) => {
     if (!file) return;
     setError("");
@@ -606,6 +687,7 @@ export default function DataLab() {
     }
     setMlRunning(true);
     setMlError("");
+    setMlErrorObj(null);
     setEvalResult(null);
     setEvalError("");
     try {
@@ -632,7 +714,9 @@ export default function DataLab() {
       setLineageRefresh((n) => n + 1);
       if (chartsForRef.current === selectedId) chartsForRef.current = "";
     } catch (e) {
-      setMlError(e instanceof Error ? e.message : "Auto-ML gagal");
+      const err = e instanceof Error ? e : new Error("Auto-ML gagal");
+      setMlError(err.message);
+      setMlErrorObj(err);
     } finally {
       setMlRunning(false);
     }
@@ -812,6 +896,75 @@ export default function DataLab() {
       </div>
 
       {error && <ErrorBanner message={error} onClose={() => setError("")} />}
+
+      {selectedId && (health || healthLoading || healthError) && (
+        <div className={`${CARD} mt-4 space-y-3`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <HeartPulse className="h-4 w-4 text-emerald-300" aria-hidden />
+              Kesehatan Data
+            </h3>
+            {health && <span className="text-xs text-slate-400">{health.summary}</span>}
+          </div>
+          {healthLoading && <Spinner label="Memeriksa kesehatan data..." />}
+          {healthError && <ErrorBanner message={healthError} onClose={() => setHealthError("")} />}
+          {health && health.issues.length === 0 && (
+            <p className="text-sm text-emerald-300">
+              Semua terlihat baik — tidak ada masalah yang terdeteksi pada dataset ini.
+            </p>
+          )}
+          {health?.issues.map((issue) => (
+            <div key={issue.id} className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                    issue.severity === "error"
+                      ? "border-rose-400/25 bg-rose-400/10 text-rose-300"
+                      : issue.severity === "warning"
+                        ? "border-amber-400/25 bg-amber-400/10 text-amber-300"
+                        : "border-sky-400/25 bg-sky-400/10 text-sky-300"
+                  }`}
+                >
+                  {issue.title}
+                </span>
+                {issue.columns.length > 0 && (
+                  <span className="text-[11px] text-slate-500">Kolom: {issue.columns.join(", ")}</span>
+                )}
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-400">{issue.problem}</p>
+              {issue.fixes.length > 0 && (
+                <div className="mt-2 space-y-1.5">
+                  {issue.fixes.map((fix) => (
+                    <label key={fix.id} className="flex cursor-pointer items-start gap-2 text-xs text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={selectedFixes.has(`${issue.id}:${fix.id}`)}
+                        onChange={() => toggleFix(`${issue.id}:${fix.id}`)}
+                        className="mt-0.5 h-3.5 w-3.5 accent-cyan-400"
+                      />
+                      <span>
+                        <span className="font-medium text-slate-100">{fix.label}</span>
+                        {" — "}{fix.description}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+          {fixNotice && <Notice>Perbaikan diterapkan: {fixNotice}</Notice>}
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={applyingFixes || selectedFixes.size === 0}
+              onClick={() => void applyHealthFixes(Array.from(selectedFixes))}
+              className={BTN_PRIMARY}
+            >
+              {applyingFixes ? "Menerapkan perbaikan..." : `Terapkan perbaikan (${selectedFixes.size})`}
+            </button>
+          </div>
+        </div>
+      )}
 
       {datasets.length === 0 && (
         <EmptyState icon={<Database className="h-8 w-8" aria-hidden />} title="Belum ada dataset di Data Lab">
@@ -1116,7 +1269,21 @@ export default function DataLab() {
                     {mlRunning ? "Melatih model..." : "Latih Model"}
                   </button>
                 </div>
-                {mlError && <div className="mt-3"><ErrorBanner message={mlError} onClose={() => setMlError("")} /></div>}
+                {mlError && (
+                  <div className="mt-3">
+                    <FriendlyError
+                      error={mlErrorObj ?? mlError}
+                      onClose={() => {
+                        setMlError("");
+                        setMlErrorObj(null);
+                      }}
+                      onAutoFix={(fixes) =>
+                        void applyHealthFixes(fixes.map((f) => `${f.issue_id}:${f.fix_id}`))
+                      }
+                      fixing={applyingFixes}
+                    />
+                  </div>
+                )}
               </SectionCard>
 
               {mlResult && (
