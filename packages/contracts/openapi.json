@@ -183,6 +183,100 @@
         }
       }
     },
+    "/datasets/{dataset_id}/health": {
+      "get": {
+        "summary": "Dataset Health",
+        "description": "Pemeriksaan kesehatan dataset untuk Data Lab ramah pemula.",
+        "operationId": "dataset_health_datasets__dataset_id__health_get",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dataset Health Datasets  Dataset Id  Health Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/datasets/{dataset_id}/health/fix": {
+      "post": {
+        "summary": "Dataset Health Fix",
+        "description": "Terapkan perbaikan kesehatan dataset yang dipilih pengguna.\n\nHasil tersimpan sebagai file baru, row dataset diperbarui (upsert), dan\ndidaftarkan sebagai versi lineage baru (change_type=data_health_fix).",
+        "operationId": "dataset_health_fix_datasets__dataset_id__health_fix_post",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HealthFixRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dataset Health Fix Datasets  Dataset Id  Health Fix Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/chat": {
       "post": {
         "summary": "Chat",
@@ -2554,6 +2648,38 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HealthFixItem": {
+        "properties": {
+          "issue_id": {
+            "type": "string",
+            "title": "Issue Id"
+          },
+          "fix_id": {
+            "type": "string",
+            "title": "Fix Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "issue_id",
+          "fix_id"
+        ],
+        "title": "HealthFixItem"
+      },
+      "HealthFixRequest": {
+        "properties": {
+          "fixes": {
+            "items": {
+              "$ref": "#/components/schemas/HealthFixItem"
+            },
+            "type": "array",
+            "title": "Fixes",
+            "default": []
+          }
+        },
+        "type": "object",
+        "title": "HealthFixRequest"
       },
       "RefineryRequest": {
         "properties": {

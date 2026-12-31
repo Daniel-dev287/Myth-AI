@@ -36,6 +36,7 @@ myth-ai/
 - **Tahap 1 reliability & security (selesai)**: login password admin + session cookie, token internal web→API, rate limit per IP, upload streaming dengan batas ukuran, validasi magic number, dan timeout tool berbasis proses yang benar-benar menghentikan worker.
 - **Tahap 2 scientific data analysis (selesai)**: test set terkunci sejak awal, repeated K-Fold/stratified CV dan temporal rolling-origin, lima jenis masalah eksplisit (klasifikasi, regresi, klasifikasi ordinal, prediksi count, peramalan time series), diagnostik statistik (distribusi, outlier, VIF/multikolinearitas, residual, asumsi model), confidence interval bootstrap, prediction interval, serta model card/laporan yang menyertakan protokol validasi dan ketidakpastian.
 - **Tahap 3 research intelligence (selesai)**: evidence manager + versioning dokumen jurnal, verifikasi klaim/sitasi laporan, data lineage + versioning dataset, dan mesin reproducibility (manifest + integrity check + replay Auto-ML/refinery dari config tersimpan dengan perbandingan metrik).
+- **Data Lab ramah pemula (selesai)**: kartu pemeriksaan kesehatan data otomatis (data kosong, baris duplikat, timestamp berulang, angka tersimpan sebagai teks, kolom konstan) dengan penjelasan bahasa manusia dan perbaikan otomatis yang dikonfirmasi pengguna; error teknis diubah menjadi pesan ramah berisi saran + tombol "Perbaiki otomatis"; form Auto-ML terisi otomatis (target, jenis masalah, kolom waktu).
 - **Fase berikutnya**: refactor arsitektur.
 
 ## UI (Fase 3)
@@ -43,7 +44,7 @@ myth-ai/
 Buka `http://<IP-laptop>:3000`. Semua panggilan browser memakai `/api/...` yang diproksikan server Next.js ke FastAPI (`API_INTERNAL_URL`, default `http://127.0.0.1:8000`) sehingga API tidak perlu diekspos ke LAN.
 
 - **Myth Chat** — pilih model 9Router, dataset aktif opsional, riwayat percakapan tersimpan di MySQL (bisa diganti judul & dihapus), tampilan tool call, artefak, sitasi jurnal, dan badge verifikasi angka.
-- **Data Lab** — unggah/pilih dataset, profil & kualitas data, grafik otomatis, Auto-ML (rekomendasi jenis masalah + pilihan eksplisit, CV mean±std vs test final + CI, diagnostik statistik, perbandingan model, feature importance, model card, confusion matrix + metrik per kelas/recall, serta **evaluasi data tambahan** pada model tersimpan untuk menghitung akurasi, recall, F1, confusion matrix, dan metrik lain tanpa melatih ulang), Olah Data (pembersihan, CSV bersih, tokenisasi/TF-IDF, insight), sandbox Python, pembuat laporan (draf otomatis, mode Tulis/Pratinjau Markdown, cek klaim laporan, unduh PDF/DOCX/MD), dan subtab **Lineage & Versi** (versi dataset + restore, manifest reproducibility, replay run, riwayat peristiwa lineage). Deep link: `?tab=datalab&sub=automl|refinery|grafik|sandbox|laporan|lineage|ringkasan`.
+- **Data Lab** — unggah/pilih dataset, kartu **Kesehatan Data** otomatis (masalah + saran perbaikan sekali klik), profil & kualitas data, grafik otomatis, Auto-ML (rekomendasi jenis masalah + pilihan eksplisit, CV mean±std vs test final + CI, diagnostik statistik, perbandingan model, feature importance, model card, confusion matrix + metrik per kelas/recall, serta **evaluasi data tambahan** pada model tersimpan untuk menghitung akurasi, recall, F1, confusion matrix, dan metrik lain tanpa melatih ulang), Olah Data (pembersihan, CSV bersih, tokenisasi/TF-IDF, insight), sandbox Python, pembuat laporan (draf otomatis, mode Tulis/Pratinjau Markdown, cek klaim laporan, unduh PDF/DOCX/MD), dan subtab **Lineage & Versi** (versi dataset + restore, manifest reproducibility, replay run, riwayat peristiwa lineage). Deep link: `?tab=datalab&sub=automl|refinery|grafik|sandbox|laporan|lineage|ringkasan`.
 
 ### Metodologi Auto-ML (Tahap 2)
 
@@ -168,6 +169,8 @@ Hentikan stack: `docker compose down` (data tetap aman di volume/bind mount).
 - `POST /research/verify` — verifikasi klaim/sitasi `{text, dataset_id?}` → status per klaim (terverifikasi/sebagian/belum) + tingkat ketidakpastian.
 - `GET /research/claims`, `POST /research/claims`, `POST /research/claims/{claim_id}/evidence`, `DELETE /research/claims/{claim_id}` — CRUD klaim + tautan bukti.
 - `GET /datasets/{id}/versions`, `POST /datasets/{id}/versions/{version_id}/restore`, `GET /datasets/{id}/lineage` — versioning dataset, restore versi, dan riwayat peristiwa lineage.
+- `GET /datasets/{id}/health` — pemeriksaan kesehatan dataset (data kosong, duplikat, timestamp berulang, angka sebagai teks, kolom konstan) dengan saran perbaikan bahasa manusia.
+- `POST /datasets/{id}/health/fix` — terapkan perbaikan terpilih `{fixes: [{issue_id, fix_id}]}`; hasil disimpan sebagai versi lineage baru (`data_health_fix`).
 - `GET /research/manifests`, `GET /research/manifests/{id}`, `POST /research/manifests/{id}/verify`, `POST /research/manifests/{id}/replay` — manifest reproducibility + replay run Auto-ML/refinery dari config tersimpan (`use_ai=false`, deterministik) dengan perbandingan metrik.
 
 ## Kontrak API
@@ -194,7 +197,7 @@ cd apps/api
 .venv/bin/python -m pytest -q
 ```
 
-Tes mencakup tool deterministik + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), validasi ilmiah Tahap 2 (test terkunci, stratified/repeated CV, temporal rolling-origin tanpa kebocoran, lima jenis masalah, diagnostik statistik, CI bootstrap, uji sintetis pemulihan hubungan), Research Intelligence Tahap 3 (evidence manager, versioning jurnal, verifikasi klaim/sitasi, lineage dataset, manifest reproducibility + replay), provider layer, RAG jurnal + sitasi, endpoint API Fase 1–2 (termasuk rename percakapan), verifikasi angka, model card, token internal API, batas ukuran body/upload, dan timeout tool berbasis proses.
+Tes mencakup tool deterministik + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), validasi ilmiah Tahap 2 (test terkunci, stratified/repeated CV, temporal rolling-origin tanpa kebocoran, lima jenis masalah, diagnostik statistik, CI bootstrap, uji sintetis pemulihan hubungan), Research Intelligence Tahap 3 (evidence manager, versioning jurnal, verifikasi klaim/sitasi, lineage dataset, manifest reproducibility + replay), pemeriksaan kesehatan data + perbaikan otomatis + error ramah, provider layer, RAG jurnal + sitasi, endpoint API Fase 1–2 (termasuk rename percakapan), verifikasi angka, model card, token internal API, batas ukuran body/upload, dan timeout tool berbasis proses.
 
 Cek frontend & smoke test UI (butuh web + API berjalan dan Chrome/Chromium):
 
