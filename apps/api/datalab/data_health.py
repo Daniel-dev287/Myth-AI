@@ -131,7 +131,12 @@ def _detect_duplicate_timestamps(df: pd.DataFrame) -> Optional[Issue]:
     for col in _time_column_candidates(df):
         if col not in df.columns:
             continue
-        parsed = pd.to_datetime(df[col], errors="coerce", format="mixed")
+        series = df[col]
+        # Kolom angka seperti YEAR/MONTH/DATE_tahun bukan timestamp utuh;
+        # to_datetime pada angka membacanya sebagai nanodetik epoch (1970).
+        if pd.api.types.is_numeric_dtype(series):
+            continue
+        parsed = pd.to_datetime(series, errors="coerce", format="mixed")
         if parsed.notna().mean() < 0.8:
             continue
         # Sanitasi: buang kolom yang hasilnya tanggal absurd (mis. tahun 0001
@@ -163,7 +168,30 @@ def _detect_duplicate_timestamps(df: pd.DataFrame) -> Optional[Issue]:
     )
 
 
+def _has_datetime_column(df: pd.DataFrame) -> bool:
+    """True bila dataset sudah punya kolom tanggal/waktu utuh (bukan kolom angka)."""
+    types = data_utils.detect_column_types(df)
+    for col in types.get("datetime", []):
+        if col not in df.columns:
+            continue
+        series = df[col]
+        if pd.api.types.is_numeric_dtype(series):
+            continue
+        parsed = pd.to_datetime(series, errors="coerce", format="mixed")
+        if parsed.notna().mean() < 0.8:
+            continue
+        years = parsed.dt.year.dropna()
+        if years.empty or float(((years >= 1900) & (years <= 2100)).mean()) < 0.8:
+            continue
+        return True
+    return False
+
+
 def _detect_split_time_columns(df: pd.DataFrame) -> Optional[Issue]:
+    # Sudah ada kolom tanggal utuh (mis. DATE hasil merge_to_date) -> waktu
+    # tidak lagi terpisah; kolom tahun/bulan sisa hanyalah fitur pendukung.
+    if _has_datetime_column(df):
+        return None
     pattern = _split_time_pattern(df)
     if not pattern:
         return None

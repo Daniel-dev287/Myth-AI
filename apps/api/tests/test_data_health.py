@@ -181,3 +181,28 @@ def test_health_endpoints_fix_and_automl(tmp_env):
     finally:
         deleted = client.delete(f"/datasets/{ds_id}")
         assert deleted.status_code == 200
+
+def test_inspect_no_false_positive_split_time_when_date_exists():
+    """Kolom turunan angka YEAR/MONTH/DATE_* tidak boleh dianggap timestamp."""
+    rows = []
+    for y in (2022, 2023):
+        for m in range(1, 13):
+            rows.append({
+                "YEAR": y, "MONTH": m, "DATE": f"{y}-{m:02d}-01",
+                "DATE_tahun": y, "DATE_bulan": m, "DATE_hari": 1,
+                "T2M": 24.0 + m * 0.1,
+            })
+    rep = data_health.inspect_dataset(pd.DataFrame(rows))
+    ids = {i["id"] for i in rep["issues"]}
+    assert "duplicate_timestamps" not in ids
+    assert "multiple_time_columns" not in ids
+    assert "constant_columns" in ids  # DATE_hari memang konstan
+
+
+def test_inspect_still_flags_split_time_without_date():
+    rows = [{"YEAR": y, "MONTH": m, "T2M": 24.0 + m * 0.1}
+            for y in (2022, 2023) for m in range(1, 13)]
+    rep = data_health.inspect_dataset(pd.DataFrame(rows))
+    ids = {i["id"] for i in rep["issues"]}
+    assert "multiple_time_columns" in ids
+    assert "duplicate_timestamps" not in ids
