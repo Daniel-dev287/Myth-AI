@@ -8,6 +8,11 @@ import {
   type AppSettings, type HealthInfo, type ProviderModel,
 } from "@/lib/api";
 
+function errorMessage(reason: unknown): string {
+  if (reason instanceof Error && reason.message) return reason.message;
+  return "permintaan gagal.";
+}
+
 export default function SettingsPanel() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [models, setModels] = useState<ProviderModel[]>([]);
@@ -17,33 +22,65 @@ export default function SettingsPanel() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [modelsWarning, setModelsWarning] = useState("");
+  const [settingsReady, setSettingsReady] = useState(false);
   const [saved, setSaved] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
+    setModelsWarning("");
     try {
-      const [h, m, s] = await Promise.all([
+      const [h, m, s] = await Promise.allSettled([
         api<HealthInfo>("/health"),
         api<{ models: ProviderModel[] }>("/models"),
         api<{ settings: AppSettings }>("/settings"),
       ]);
-      setHealth(h);
-      const visible = m.models.filter((item) => item.provider !== "openrouter" && item.provider !== "ollama");
-      setModels(visible);
-      const storedProvider = s.settings.default_provider || "";
-      const validProvider = storedProvider === "9router" || visible.some((item) => item.provider === storedProvider)
-        ? storedProvider
-        : "9router";
-      const storedModel = s.settings.default_model || "";
-      const validModel = validProvider && visible.some((item) => item.provider === validProvider && item.id === storedModel)
-        ? storedModel
-        : visible.find((item) => item.provider === validProvider)?.id || "";
-      setDefaultProvider(validProvider);
-      setDefaultModel(validModel);
-      setChartTheme(s.settings.chart_theme || "dark");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Gagal memuat pengaturan");
+      const errors: string[] = [];
+
+      if (h.status === "fulfilled") {
+        setHealth(h.value);
+      } else {
+        setHealth(null);
+        errors.push(`Status engine gagal dimuat: ${errorMessage(h.reason)}`);
+      }
+
+      let visible: ProviderModel[] | null = null;
+      if (m.status === "fulfilled") {
+        visible = m.value.models.filter((item) => item.provider !== "openrouter" && item.provider !== "ollama");
+        setModels(visible);
+      } else {
+        setModels([]);
+        setModelsWarning(
+          `Daftar model belum tersedia: ${errorMessage(m.reason)} Pengaturan default tetap bisa diubah dan disimpan.`,
+        );
+      }
+
+      if (s.status === "fulfilled") {
+        const storedProvider = s.value.settings.default_provider || "";
+        const storedModel = s.value.settings.default_model || "";
+        if (visible === null) {
+          // Tanpa daftar model, nilai tersimpan dipertahankan agar penyimpanan tidak menimpanya.
+          setDefaultProvider(storedProvider);
+          setDefaultModel(storedModel);
+        } else {
+          const validProvider = storedProvider === "9router" || visible.some((item) => item.provider === storedProvider)
+            ? storedProvider
+            : "9router";
+          const validModel = validProvider && visible.some((item) => item.provider === validProvider && item.id === storedModel)
+            ? storedModel
+            : visible.find((item) => item.provider === validProvider)?.id || "";
+          setDefaultProvider(validProvider);
+          setDefaultModel(validModel);
+        }
+        setChartTheme(s.value.settings.chart_theme || "dark");
+        setSettingsReady(true);
+      } else {
+        setSettingsReady(false);
+        errors.push(`Pengaturan gagal dimuat: ${errorMessage(s.reason)}`);
+      }
+
+      if (errors.length > 0) setError(errors.join(" "));
     } finally {
       setLoading(false);
     }
@@ -53,7 +90,11 @@ export default function SettingsPanel() {
     void load();
   }, [load]);
 
-  const providers = useMemo(() => Array.from(new Set(["9router", ...models.map((m) => m.provider)])).filter((p) => p !== "openrouter" && p !== "ollama"), [models]);
+  const providers = useMemo(() => {
+    const base = ["9router", ...models.map((m) => m.provider)].filter((p) => p !== "openrouter" && p !== "ollama");
+    if (defaultProvider && !base.includes(defaultProvider)) base.push(defaultProvider);
+    return Array.from(new Set(base));
+  }, [models, defaultProvider]);
   const modelsForProvider = useMemo(() => models.filter((m) => m.provider === defaultProvider), [models, defaultProvider]);
   const grouped = useMemo(() => {
     const map = new Map<string, ProviderModel[]>();
@@ -77,6 +118,7 @@ export default function SettingsPanel() {
   };
 
   const save = async () => {
+    if (!settingsReady) return;
     setSaving(true);
     setError("");
     setSaved("");
@@ -123,7 +165,8 @@ export default function SettingsPanel() {
               <StatCard label="Jurnal terindeks" value={health.journals} hint="RAG Second Brain" />
             </div>
             <p className="mt-3 text-xs text-slate-500">
-              Provider aktif: {health.providers.filter((p) => p !== "openrouter").map(providerLabel).join(", ")} · {models.length} model terdeteksi.
+              Provider aktif: {health.providers.filter((p) => p !== "openrouter").map(providerLabel).join(", ")} ·{" "}
+              {modelsWarning ? "daftar model gagal dimuat" : `${models.length} model terdeteksi`}.
               {health.model_defaults.provider || health.model_defaults.model
                 ? ` Default API: ${health.model_defaults.provider || "-"} / ${health.model_defaults.model || "-"}.`
                 : " Tidak ada default paksa; pilih model per permintaan."}
@@ -177,7 +220,7 @@ export default function SettingsPanel() {
           </div>
         </div>
         <div className="mt-4">
-          <button type="button" onClick={() => void save()} disabled={saving} className={BTN_PRIMARY}>
+          <button type="button" onClick={() => void save()} disabled={saving || !settingsReady} className={BTN_PRIMARY}>
             {saving ? <RefreshCw className="h-4 w-4 animate-spin" aria-hidden /> : <Save className="h-4 w-4" aria-hidden />}
             {saving ? "Menyimpan..." : "Simpan Pengaturan"}
           </button>
@@ -185,8 +228,15 @@ export default function SettingsPanel() {
       </SectionCard>
 
       <SectionCard title="Model tersedia" subtitle="Semua provider diposisikan setara; pilih yang diinginkan di header Myth Chat">
+        {modelsWarning && (
+          <div role="status" className="mb-3 rounded-xl border border-amber-400/25 bg-amber-400/[0.08] px-4 py-2.5 text-xs leading-relaxed text-amber-200">
+            {modelsWarning}
+          </div>
+        )}
         {models.length === 0 ? (
-          <p className="text-sm text-slate-400">Belum ada model terdeteksi. Pastikan 9Router berjalan di localhost:20128.</p>
+          <p className="text-sm text-slate-400">
+            {modelsWarning ? "Daftar model belum dapat dimuat dari 9Router." : "Belum ada model terdeteksi. Pastikan 9Router berjalan di localhost:20128."}
+          </p>
         ) : (
           <div className="space-y-3">
             {grouped.map(([prov, list]) => (
