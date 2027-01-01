@@ -1,3 +1,4 @@
+"""Fitur turunan Olah Data: tokenisasi teks, target kandidat, feature importance."""
 from __future__ import annotations
 
 import json
@@ -24,15 +25,21 @@ from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from . import agent
-from . import automl
-from . import charts
-from . import config
-from . import data_utils
-from . import problem_types
+from .. import agent
+from .. import automl
+from .. import charts
+from .. import config
+from .. import data_utils
+from .. import problem_types
+
+from .transforms import _out_dir, _slug, detect_text_columns
 
 MAX_IMPORTANCE_ROWS = 5000
+
+
 _TO_TOKEN_RE = re.compile(r"[a-zA-ZÀ-ÿ]{3,}")
+
+
 _TFIDF_TOKEN_PATTERN = r"(?u)\b[a-zA-ZÀ-ÿ]{3,}\b"
 
 STOPWORDS: set[str] = set("""
@@ -54,134 +61,8 @@ at by from i you he she we they my our your their not no so if then than too ver
 do does did have has had
 """.split())
 
+
 LIGHT_RC = charts.theme_rc("light")
-
-
-def _slug(text: str) -> str:
-    s = re.sub(r"[^A-Za-z0-9]+", "_", str(text)).strip("_").lower()
-    return s[:36] or "kolom"
-
-
-def _out_dir(dataset_id: str) -> Path:
-    d = config.ARTIFACTS_DIR / "refinery" / str(dataset_id)
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
-
-def clean_and_enrich(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]]:
-    if df is None or len(df) == 0:
-        raise ValueError("Dataset kosong.")
-    work = df.copy()
-    orig_types = data_utils.detect_column_types(work)
-    info: dict[str, Any] = {
-        "rows_original": int(len(df)),
-        "cols_original": int(df.shape[1]),
-        "duplicates_removed": 0,
-        "empty_rows_removed": 0,
-        "empty_columns_removed": [],
-        "missing_cells": 0,
-        "missing_columns": {},
-        "derived_features": [],
-        "column_types": {k: [str(c) for c in v] for k, v in orig_types.items()},
-    }
-
-    for col in work.columns:
-        if pd.api.types.is_object_dtype(work[col]) or pd.api.types.is_string_dtype(work[col]):
-            work[col] = work[col].map(lambda v: v.strip() if isinstance(v, str) else v)
-            work[col] = work[col].replace("", np.nan)
-
-    before = len(work)
-    work = work.drop_duplicates()
-    info["duplicates_removed"] = int(before - len(work))
-
-    empty_cols = [str(c) for c in work.columns if work[c].isna().all()]
-    if empty_cols:
-        work = work.drop(columns=empty_cols)
-        info["empty_columns_removed"] = empty_cols
-
-    before = len(work)
-    work = work.dropna(how="all")
-    info["empty_rows_removed"] = int(before - len(work))
-    work = work.reset_index(drop=True)
-
-    info["missing_cells"] = int(work.isna().sum().sum())
-    info["missing_columns"] = {
-        str(c): {"count": int(work[c].isna().sum()), "pct": round(float(work[c].isna().mean()) * 100, 1)}
-        for c in work.columns if work[c].isna().any()
-    }
-
-    for dt_col in orig_types.get("datetime", [])[:3]:
-        if dt_col not in work.columns:
-            continue
-        parsed = pd.to_datetime(work[dt_col], errors="coerce", format="mixed")
-        if parsed.notna().sum() < max(3, int(0.5 * len(work))):
-            continue
-        for suffix, series in (
-            ("tahun", parsed.dt.year),
-            ("bulan", parsed.dt.month),
-            ("hari", parsed.dt.day),
-            ("hari_minggu", parsed.dt.day_of_week),
-        ):
-            name = f"{dt_col}_{suffix}"
-            if name not in work.columns:
-                work[name] = series
-                info["derived_features"].append(name)
-
-    for text_col in detect_text_columns(work)[:3]:
-        if text_col not in work.columns:
-            continue
-        s = work[text_col].fillna("").astype(str)
-        for name, series in (
-            (f"panjang_{text_col}", s.str.len()),
-            (f"jumlah_kata_{text_col}", s.str.split().str.len()),
-        ):
-            if name not in work.columns:
-                work[name] = series
-                info["derived_features"].append(name)
-
-    info["rows_after"] = int(len(work))
-    info["cols_after"] = int(work.shape[1])
-    info["missing_cells_after"] = int(work.isna().sum().sum())
-    return work, info
-
-
-def _save_cleaned_csv(enriched: pd.DataFrame, dataset_id: str, run_id: str) -> str:
-    path = _out_dir(dataset_id) / f"{run_id}_data_bersih.csv"
-    enriched.to_csv(path, index=False)
-    return config.rel(path)
-
-
-def detect_text_columns(df: pd.DataFrame) -> list[str]:
-    if df is None or df.empty:
-        return []
-    cols: list[str] = []
-    for c in df.columns:
-        s = df[c]
-        if not (pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s)):
-            continue
-        if data_utils.is_id_like(str(c), s):
-            continue
-        non_null = s.dropna().astype(str)
-        non_null = non_null[non_null.str.strip() != ""]
-        if len(non_null) < 3:
-            continue
-        avg_words = float(non_null.str.split().str.len().mean())
-        avg_len = float(non_null.str.len().mean())
-        if avg_words >= 3.0 and avg_len >= 15.0:
-            cols.append(str(c))
-    if not cols:
-        try:
-            types = data_utils.detect_column_types(df)
-            for c in types.get("text", []):
-                s = df[c]
-                non_null = s.dropna().astype(str)
-                if len(non_null) < 3 or data_utils.is_id_like(str(c), s):
-                    continue
-                if float(non_null.str.split().str.len().mean()) >= 2.0:
-                    cols.append(str(c))
-        except Exception:
-            pass
-    return cols[:3]
 
 
 def tokenize_document(text: str) -> list[str]:
@@ -560,133 +441,3 @@ def compute_feature_importance(enriched: pd.DataFrame, target: str, dataset_id: 
         "chart": chart_path,
         "notes": notes,
     })
-
-
-def _context_for_ai(result: dict[str, Any]) -> str:
-    importance = result.get("importance") or {}
-    info: dict[str, Any] = {
-        "pembersihan": {
-            "baris_awal": result["cleaning"].get("rows_original"),
-            "baris_setelah_bersih": result["cleaning"].get("rows_after"),
-            "kolom_setelah_bersih": result["cleaning"].get("cols_after"),
-            "duplikat_dihapus": result["cleaning"].get("duplicates_removed"),
-            "baris_kosong_penuh_dihapus": result["cleaning"].get("empty_rows_removed"),
-            "kolom_kosong_penuh_dihapus": result["cleaning"].get("empty_columns_removed"),
-            "sel_kosong_tersisa": result["cleaning"].get("missing_cells"),
-            "fitur_turunan_dibuat": result["cleaning"].get("derived_features"),
-            "kolom_dengan_nilai_kosong": result["cleaning"].get("missing_columns"),
-        },
-        "target": result.get("target"),
-        "alasan_target": result.get("target_reason"),
-        "tokenisasi": [
-            {
-                "kolom": t["column"],
-                "jumlah_dokumen": t["n_docs"],
-                "kosakata": t["vocab_size"],
-                "total_token": t["total_tokens"],
-                "token_teratas": t["top_tokens"][:12],
-                "tfidf_teratas": t["tfidf_top"][:10],
-            }
-            for t in result.get("tokenization", [])
-        ],
-    }
-    if importance.get("ok"):
-        info["feature_importance"] = {
-            "target": importance.get("target"),
-            "tugas": importance.get("task"),
-            "metrik_model": importance.get("metrics"),
-            "metode": importance.get("method"),
-            "fitur_teratas": (importance.get("features") or [])[:12],
-            "catatan": importance.get("notes"),
-        }
-    else:
-        info["feature_importance"] = {"gagal": importance.get("error")}
-    return json.dumps(info, ensure_ascii=False, indent=2)
-
-
-def run_refinery(
-    *,
-    dataset: dict[str, Any],
-    df: pd.DataFrame,
-    summary: str = "",
-    target: str | None = None,
-    model: str | None = None,
-    use_ai: bool = True,
-    dataset_id: str | None = None,
-    on_event: Callable[[dict[str, Any]], None] | None = None,
-) -> dict[str, Any]:
-    if df is None or df.empty:
-        raise ValueError("Dataset kosong; tidak ada yang bisa diolah.")
-    config.ensure_dirs()
-    ds_id = str(dataset_id or dataset.get("id") or "ds")
-    run_id = uuid.uuid4().hex[:8]
-    notes: list[str] = []
-
-    enriched, cleaning = clean_and_enrich(df)
-    if cleaning["rows_after"] < 5:
-        raise ValueError("Terlalu sedikit baris tersisa setelah pembersihan.")
-
-    if target and str(target) in enriched.columns:
-        target_info = {"target": str(target), "reason": "Dipilih manual oleh pengguna.", "source": "manual"}
-    else:
-        candidates = target_candidates(enriched, exclude=cleaning.get("derived_features", []))
-        if not candidates:
-            raise ValueError("Tidak ada kolom yang layak dijadikan target analisis.")
-        target_info = None
-        if use_ai:
-            target_info = agent.suggest_target(candidates=candidates, summary=summary or "", model=model or config.AI_MODEL)
-        if not target_info or target_info.get("target") not in {c["name"] for c in candidates}:
-            target_info = _fallback_target(candidates)
-        target_info["candidates"] = [c["name"] for c in candidates]
-    chosen_target = str(target_info["target"])
-
-    original_cols = [c for c in df.columns if c in enriched.columns]
-    tokenization = analyze_text_columns(enriched[original_cols], ds_id, run_id)
-
-    try:
-        importance = compute_feature_importance(enriched, chosen_target, ds_id, run_id)
-    except Exception as exc:
-        importance = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "features": [], "target": chosen_target, "chart": ""}
-        notes.append(f"Feature importance dilewati: {exc}")
-
-    cleaned_csv = _save_cleaned_csv(enriched, ds_id, run_id)
-    result: dict[str, Any] = {
-        "run_id": run_id,
-        "dataset_id": ds_id,
-        "target": chosen_target,
-        "target_reason": target_info.get("reason", ""),
-        "target_source": target_info.get("source", "fallback"),
-        "task": importance.get("task") if importance.get("ok") else "",
-        "cleaning": cleaning,
-        "cleaned_csv": cleaned_csv,
-        "tokenization": tokenization,
-        "importance": importance,
-        "insight": {"content": "", "steps": [], "figures": [], "model": model or config.AI_MODEL, "error": None},
-        "notes": notes,
-    }
-
-    if use_ai:
-        context = _context_for_ai(result)
-        result["context_preview"] = context
-        try:
-            ai_res = agent.generate_refinery_insights(
-                dataset=dataset, summary=summary or "", target=chosen_target, context=context,
-                model=model, df=df, on_event=on_event,
-            )
-            result["insight"] = {
-                "content": ai_res.get("content", ""),
-                "steps": ai_res.get("steps", []),
-                "figures": ai_res.get("figures", []),
-                "model": ai_res.get("model") or model or config.AI_MODEL,
-                "error": None,
-            }
-            if not ai_res.get("content"):
-                result["insight"]["error"] = "AI tidak mengembalikan teks insight."
-        except Exception as exc:
-            message = str(exc) if isinstance(exc, agent.AgentError) else f"{type(exc).__name__}: {exc}"
-            result["insight"]["error"] = message
-            notes.append(f"Insight AI gagal dibuat: {message}")
-    else:
-        result["insight"]["error"] = "Insight AI dinonaktifkan."
-
-    return automl._to_py(result)
