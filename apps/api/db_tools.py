@@ -59,10 +59,15 @@ def _get_pool():
 
 
 def get_connection():
-    try:
-        pool = _get_pool()
-        if pool is not None:
+    pool = _get_pool()
+    if pool is not None:
+        try:
             return pool.get_connection()
+        except Error as exc:
+            # Pool penuh (mis. beberapa request paralel dari UI): pakai koneksi langsung
+            # agar request tidak gagal hanya karena batas pool.
+            logger.warning("Pool MySQL penuh/gagal (%s); mencoba koneksi langsung.", exc)
+    try:
         return mysql.connector.connect(**_db_config())
     except Error as exc:
         logger.error("Koneksi MySQL gagal: %s", exc)
@@ -77,8 +82,11 @@ def _close(conn, cursor=None) -> None:
             pass
     if conn is not None:
         try:
-            if conn.is_connected():
-                conn.close()
+            # Selalu panggil close(): pada PooledMySQLConnection ini mengembalikan
+            # koneksi ke pool, dan pada koneksi langsung menutup socket. Jangan
+            # bergantung pada is_connected() karena koneksi yang sudah putus tetap
+            # harus dikembalikan agar slot pool tidak bocor.
+            conn.close()
         except Exception:
             pass
 

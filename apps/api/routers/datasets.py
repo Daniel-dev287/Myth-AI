@@ -119,6 +119,7 @@ def delete_dataset(dataset_id: str) -> Dict[str, Any]:
             Path(path).unlink(missing_ok=True)
         except Exception:
             pass
+    myth_store.delete_dataset_runs(dataset_id)
     myth_store.delete_dataset_lineage(dataset_id)
     try:
         myth_store.delete_repro_manifests(dataset_id)

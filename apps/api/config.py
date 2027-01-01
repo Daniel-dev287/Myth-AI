@@ -137,7 +137,7 @@ def get_settings() -> Settings:
         db_user=_env_str("DB_USER", "agent_user"),
         db_pass=os.environ.get("DB_PASS", ""),
         db_name=_env_str("DB_NAME", "ai_agent_db"),
-        db_pool_size=_env_int("DB_POOL_SIZE", 5, 1, 50),
+        db_pool_size=_env_int("DB_POOL_SIZE", 10, 1, 50),
 
         max_read_file_bytes=_env_int("MAX_READ_FILE_BYTES", 2_000_000, 1024, 50_000_000),
         max_write_file_bytes=_env_int("MAX_WRITE_FILE_BYTES", 2_000_000, 1024, 50_000_000),

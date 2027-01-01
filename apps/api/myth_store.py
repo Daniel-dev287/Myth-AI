@@ -314,6 +314,13 @@ def delete_dataset(dataset_id: str) -> bool:
     return _query("DELETE FROM myth_datasets WHERE id=%s", (dataset_id,), fetch="exec") is not None
 
 
+def delete_dataset_runs(dataset_id: str) -> bool:
+    """Hapus hasil Auto-ML dan Olah Data milik dataset agar tidak muncul lagi
+    bila dataset dengan id sama diunggah ulang. Laporan tetap dipertahankan."""
+    _query("DELETE FROM myth_ml_runs WHERE dataset_id=%s", (dataset_id,), fetch="exec")
+    return _query("DELETE FROM myth_refinery_runs WHERE dataset_id=%s", (dataset_id,), fetch="exec") is not None
+
+
 def save_ml_run(*, dataset_id: str, target: str, task: str, results: dict[str, Any]) -> Optional[int]:
     return _query(
         "INSERT INTO myth_ml_runs (dataset_id, target, task, results_json) VALUES (%s, %s, %s, %s)",
