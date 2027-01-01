@@ -4,22 +4,29 @@ Gabungan **Second Brain** (AI agent lokal: RAG jurnal, memori, riwayat, web aman
 
 Stack: **Next.js (React + Node.js)** + **Python FastAPI** + **MySQL 8** + **ChromaDB**, dengan provider LLM **9Router** (default di UI). Provider OpenRouter masih ada di kode backend (opsional) tetapi tidak ditampilkan di UI. Ollama sudah dihapus seluruhnya; RAG jurnal memakai embedding leksikal lokal bawaan.
 
+Panduan lengkap: [Instalasi & Deployment](docs/INSTALL.md) · [Arsitektur](docs/ARCHITECTURE.md).
+
 ## Struktur
 
 ```text
 myth-ai/
 ├── apps/
 │   ├── api/                 # Python FastAPI: engine AI gabungan
-│   │   ├── main.py          # REST API (health, models, datasets, chat, RAG, reports)
-│   │   ├── run_turn.py      # Orchestrator (guardrail, dynamic tool, konteks memori/RAG)
+│   │   ├── main.py          # App factory: lifespan, CORS, middleware token & batas body, include_router
+│   │   ├── routers/         # Endpoint HTTP per domain (datasets, analysis, automl, refinery, reports, ...)
+│   │   ├── run_turn.py      # Facade orchestrator → orchestrator/ (core, context, tools, pipeline)
+│   │   ├── analysis_tools.py# Facade tool analisis → datalab/ (profiling, querying, visualization, statistics, analysis_pipeline)
 │   │   ├── tool_executor.py # ToolRegistry + validasi JSON Schema + timeout
 │   │   ├── providers.py     # 9Router, OpenRouter
 │   │   ├── journal_rag.py   # RAG jurnal per halaman + sitasi + hybrid retrieval
 │   │   ├── myth_store.py    # Persistensi MySQL (datasets, ML, refinery, reports, jurnal)
-│   │   ├── analysis_tools.py, web_tools.py, file_tools.py, ...
-│   │   └── datalab/         # Modul Data Lab (data_utils, charts, automl, refinery, report, sandbox)
-│   └── web/                 # Next.js (React + Node.js)
-├── packages/contracts/      # Ruang skema kontrak API bersama
+│   │   ├── research/        # Lineage, verifikasi klaim, reproducibility
+│   │   ├── datalab/         # Data Lab (data_utils, charts, automl/, refinery/, report, sandbox)
+│   │   └── tests/           # Unit + integrasi/end-to-end API (TestClient)
+│   └── web/                 # Next.js (React + Node.js) + BFF proxy /api/*
+├── scripts/                 # ci.sh, backup.sh, restore.sh, smoke_ui.sh, export_openapi.py
+├── docs/                    # INSTALL.md, ARCHITECTURE.md
+├── packages/contracts/      # Skema kontrak API bersama (openapi.json)
 ├── docker-compose.yml       # mysql, api, web
 ├── .env.example
 └── README.md
@@ -37,7 +44,7 @@ myth-ai/
 - **Tahap 2 scientific data analysis (selesai)**: test set terkunci sejak awal, repeated K-Fold/stratified CV dan temporal rolling-origin, lima jenis masalah eksplisit (klasifikasi, regresi, klasifikasi ordinal, prediksi count, peramalan time series), diagnostik statistik (distribusi, outlier, VIF/multikolinearitas, residual, asumsi model), confidence interval bootstrap, prediction interval, serta model card/laporan yang menyertakan protokol validasi dan ketidakpastian.
 - **Tahap 3 research intelligence (selesai)**: evidence manager + versioning dokumen jurnal, verifikasi klaim/sitasi laporan, data lineage + versioning dataset, dan mesin reproducibility (manifest + integrity check + replay Auto-ML/refinery dari config tersimpan dengan perbandingan metrik).
 - **Data Lab ramah pemula (selesai)**: Olah Data 3 langkah — **Temukan Pola** otomatis saat dataset dipilih (keunikan tiap kolom, korelasi/pola antar kolom, masalah data + penjelasan bahasa manusia), **Pilihanmu** (checkbox perbaikan + target rekomendasi + pratinjau before/after tanpa menyimpan), lalu **Olah Data** (perbaikan + pembersihan diterapkan bersama secara sadar) dan tombol "Lanjut ke Auto-ML" yang mengisi target otomatis; error teknis diubah menjadi pesan ramah berisi saran + tombol "Perbaiki otomatis"; form Auto-ML terisi otomatis (target, jenis masalah, kolom waktu).
-- **Fase berikutnya**: refactor arsitektur.
+- **Tahap 4 architecture & quality assurance (selesai)**: `main.py` dipecah menjadi app factory + router per domain, modul besar dipecah menjadi paket/facade (`analysis_tools.py` → `profiling/querying/visualization/statistics/analysis_pipeline`, `run_turn.py` → `orchestrator/`, `automl` dan `refinery` → paket), tes integrasi end-to-end API, CI lokal `scripts/ci.sh`, serta panduan [instalasi](docs/INSTALL.md) dan [arsitektur](docs/ARCHITECTURE.md).
 
 ## UI (Fase 3)
 
@@ -199,15 +206,19 @@ cd apps/api
 .venv/bin/python -m pytest -q
 ```
 
-Tes mencakup tool deterministik + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), validasi ilmiah Tahap 2 (test terkunci, stratified/repeated CV, temporal rolling-origin tanpa kebocoran, lima jenis masalah, diagnostik statistik, CI bootstrap, uji sintetis pemulihan hubungan), Research Intelligence Tahap 3 (evidence manager, versioning jurnal, verifikasi klaim/sitasi, lineage dataset, manifest reproducibility + replay), pemeriksaan kesehatan data + perbaikan otomatis + error ramah, analisis dataset otomatis (keunikan kolom, korelasi, pratinjau transformasi, refinery dengan fixes terpilih), provider layer, RAG jurnal + sitasi, endpoint API Fase 1–2 (termasuk rename percakapan), verifikasi angka, model card, token internal API, batas ukuran body/upload, dan timeout tool berbasis proses.
+Tes mencakup tool deterministik + skema ketat, orchestrator/guardrail, sandbox bwrap, keamanan web, Data Lab (data_utils, charts, Auto-ML, refinery, report), validasi ilmiah Tahap 2 (test terkunci, stratified/repeated CV, temporal rolling-origin tanpa kebocoran, lima jenis masalah, diagnostik statistik, CI bootstrap, uji sintetis pemulihan hubungan), Research Intelligence Tahap 3 (evidence manager, versioning jurnal, verifikasi klaim/sitasi, lineage dataset, manifest reproducibility + replay), pemeriksaan kesehatan data + perbaikan otomatis + error ramah, analisis dataset otomatis (keunikan kolom, korelasi, pratinjau transformasi, refinery dengan fixes terpilih), tes integrasi end-to-end API (`test_e2e_api.py`: upload → analisis/pratinjau → refinery dengan fixes → Auto-ML → laporan + unduh → lineage/versi → restore), provider layer, RAG jurnal + sitasi, endpoint API Fase 1–2 (termasuk rename percakapan), verifikasi angka, model card, token internal API, batas ukuran body/upload, dan timeout tool berbasis proses.
 
-Cek frontend & smoke test UI (butuh web + API berjalan dan Chrome/Chromium):
+CI lokal (backend + frontend, opsional build Docker):
 
 ```bash
-cd apps/web
-npx tsc --noEmit && npx eslint src && npm run build
+scripts/ci.sh            # pytest + tsc + eslint + next build
+scripts/ci.sh --backend  # backend saja
+scripts/ci.sh --docker   # ikut docker compose build api web
+```
 
-cd ../..
+Smoke test UI (butuh web + API berjalan dan Chrome/Chromium):
+
+```bash
 scripts/smoke_ui.sh   # login, semua tab, dan logout; BASE_URL/CHROME bisa dioverride
 ```
 
