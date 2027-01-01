@@ -27,11 +27,12 @@ FastAPI api (apps/api)
    └── 9Router (127.0.0.1:20128)   LLM untuk chat & fitur AI opsional
 ```
 
-Semua fitur AI hanya memakai **9Router**. Embedding RAG memakai hashing/leksikal lokal (`embeddings.py`) sehingga tidak butuh Ollama atau service vector DB terpisah — sesuai batasan laptop 8 GB RAM. Tidak ada Playwright; verifikasi UI memakai TestClient/API dan smoke test Chrome opsional.
+Semua fitur AI hanya memakai **9Router**. Embedding RAG memakai hashing/leksikal lokal (`embeddings.py`) sehingga tidak butuh Ollama atau service vector DB terpisah — sesuai batasan laptop 8 GB RAM. Verifikasi memakai pytest/TestClient, E2E browser Playwright dengan Chrome sistem, dan smoke test Chrome opsional.
 
 ## Lapisan Web (`apps/web`)
 
 - **UI** (`src/app`, `src/components`): halaman utama dengan tab Myth Chat, Data Lab, Second Brain/Jurnal, Laporan, dan Pengaturan. Bahasa Indonesia, dark mode, responsif.
+- **Data Lab** (`src/components/DataLab.tsx` + `src/components/datalab/`): `DataLab.tsx` adalah container tipis untuk pilih/unggah/hapus dataset, deep link `?sub=`, dan koordinasi lineage. State + aksi ada di `useDataLab.ts`; helper murni di `helpers.ts`/`reportDraft.ts`; tampilan per tab di `RingkasanTab`, `GrafikTab`, `AutoMlTab`, `RefineryTab`, `SandboxTab`, `ReportTab`, serta `ConfusionMatrixTable`. `SettingsPanel` memuat `/health`, `/models`, `/settings` secara terpisah sehingga preferensi tetap bisa disimpan saat 9Router mati.
 - **BFF / API proxy** (`src/app/api/[...path]/route.ts`): satu-satunya jalur browser ke FastAPI.
   - Memeriksa cookie sesi `myth_session` (HMAC-SHA256, `src/lib/auth.ts`) kecuali `/api/health`.
   - Memeriksa `Origin`/`Referer` untuk request mutasi.
@@ -139,7 +140,8 @@ Helper lintas router ada di `routers/common.py`: upload streaming aman + validas
 - **Backend**: pytest di `apps/api/tests/` (unit + integrasi API lewat `TestClient(main.app)`). Fixture `tmp_env` mengisolasi direktori data ke `tmp_path`; test tidak memanggil 9Router (provider di-monkeypatch).
 - **E2E API**: `tests/test_e2e_api.py` menjalankan upload → analisis/pratinjau → refinery dengan fixes → Auto-ML → laporan + unduh → versi/lineage → restore.
 - **Frontend**: TypeScript (`tsc --noEmit`), ESLint (`--max-warnings=0`), dan build produksi Next.js.
-- **CI lokal**: `scripts/ci.sh` menjalankan semua pemeriksaan di atas; `--docker` menambah build image. Tidak ada Playwright; smoke test UI opsional memakai Chrome/Chromium via `scripts/smoke_ui.sh`.
+- **E2E browser**: Playwright di `apps/web/e2e/` memakai Chrome sistem terhadap stack berjalan: `auth.spec.ts` (login/logout/sesi), `datalab.spec.ts` (unggah → Olah Data + pratinjau → Auto-ML tanpa AI → laporan + unduh → lineage → hapus), `panels.spec.ts` (Laporan, Second Brain, mobile), dan `settings.spec.ts` (simpan/restore preferensi + simulasi `/models` gagal). Tes menandai artefak dengan prefix `e2e-myth-` dan membersihkannya; rate limit dipisahkan per spec lewat header `X-Forwarded-For` khusus tes.
+- **CI lokal**: `scripts/ci.sh` menjalankan semua pemeriksaan di atas; `--e2e` menambahkan Playwright terhadap stack berjalan; `--docker` menambah build image. Smoke test UI opsional tetap tersedia via `scripts/smoke_ui.sh`.
 
 ## Menambah Endpoint Baru
 

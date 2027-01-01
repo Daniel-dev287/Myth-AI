@@ -155,10 +155,22 @@ Dari root repo:
 scripts/ci.sh            # backend pytest + frontend tsc, eslint, build
 scripts/ci.sh --backend  # backend saja
 scripts/ci.sh --web      # frontend saja
+scripts/ci.sh --e2e      # tambah E2E Playwright terhadap stack yang sedang berjalan
 scripts/ci.sh --docker   # ikut docker compose build api web
 ```
 
-Persyaratan: venv `apps/api/.venv` (atau `python3` dengan dependensi terpasang) dan `apps/web/node_modules`. Skrip berhenti pada kegagalan pertama. Tidak memakai Playwright; verifikasi UI memakai `scripts/smoke_ui.sh` dengan Chrome/Chromium saat stack berjalan.
+Persyaratan: venv `apps/api/.venv` (atau `python3` dengan dependensi terpasang) dan `apps/web/node_modules`. Skrip berhenti pada kegagalan pertama.
+
+### E2E Browser Playwright
+
+E2E memakai **Chrome/Chromium sistem** (tanpa mengunduh browser Playwright) dan stack yang sedang berjalan di `http://127.0.0.1:3000` (default `BASE_URL`). Pastikan image web sudah memuat kode terbaru sebelum menjalankan tes:
+
+```bash
+docker compose up -d --build web
+cd apps/web && npm run test:e2e
+```
+
+Atau dari root: `scripts/ci.sh --web --e2e`. Path Chrome dicari otomatis (`/usr/bin/google-chrome-stable`, `/opt/google/chrome/chrome`, `/usr/bin/chromium`); override dengan `CHROME_PATH=/path/ke/chrome`. Cakupan: login/logout, alur Data Lab (unggah → Olah Data + pratinjau → Auto-ML tanpa AI → laporan + unduh PDF/DOCX/MD → lineage → hapus dataset uji), tab Laporan & Second Brain, navigasi mobile, dan Pengaturan (simpan/restore setelan + simulasi `/models` gagal saat 9Router mati). Tes memakai prefix `e2e-myth-`, membersihkan artefak uji, dan memulihkan pengaturan awal; tidak menyentuh dataset/jurnal milikmu. Smoke test UI lama tetap tersedia: `scripts/smoke_ui.sh`.
 
 ## E. Backup & Restore
 
