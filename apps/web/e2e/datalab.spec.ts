@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { BASE_URL, E2E_PREFIX, cleanupTestArtifacts, gotoTab, loginViaUI } from "./helpers";
+import { BASE_URL, E2E_PREFIX, cleanupTestArtifacts, gotoTab, loginViaUI, randomTestIp } from "./helpers";
 
-test.use({ extraHTTPHeaders: { "X-Forwarded-For": "198.51.100.12" } });
+test.use({ extraHTTPHeaders: { "X-Forwarded-For": randomTestIp() } });
 
 function buildCsv(): Buffer {
   const lines = ["tanggal,kelompok,fitur_1,fitur_2,skor_tambahan,nilai,konstan"];

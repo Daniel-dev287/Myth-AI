@@ -5,6 +5,11 @@ import { expect, type APIRequestContext, type Page } from "@playwright/test";
 export const BASE_URL = (process.env.BASE_URL || "http://127.0.0.1:3000").replace(/\/$/, "");
 export const E2E_PREFIX = "e2e-myth-";
 
+export function randomTestIp(): string {
+  const octet = 20 + Math.floor(Math.random() * 200);
+  return `198.51.100.${octet}`;
+}
+
 function parseEnvFile(path: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (!existsSync(path)) return out;
@@ -64,8 +69,8 @@ export async function gotoSettingsTab(page: Page): Promise<void> {
   await expect(page.locator("#chart-theme")).toBeVisible();
 }
 
-export async function cleanupTestArtifacts(request: APIRequestContext, cleanupIp = "198.51.100.250"): Promise<void> {
-  const headers = { Origin: BASE_URL, "X-Forwarded-For": cleanupIp };
+export async function cleanupTestArtifacts(request: APIRequestContext, cleanupIp?: string): Promise<void> {
+  const headers = { Origin: BASE_URL, "X-Forwarded-For": cleanupIp || randomTestIp() };
   const login = await request.post(`${BASE_URL}/api/auth/login`, {
     data: { password: readPassword() },
     headers,

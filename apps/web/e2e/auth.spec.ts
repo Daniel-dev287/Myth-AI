@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { readPassword } from "./helpers";
+import { randomTestIp, readPassword } from "./helpers";
 
-test.use({ extraHTTPHeaders: { "X-Forwarded-For": "198.51.100.20" } });
+test.use({ extraHTTPHeaders: { "X-Forwarded-For": randomTestIp() } });
 
 test("login menolak password salah, sesi bertahan setelah reload, dan logout mengakhiri sesi", async ({ page }) => {
   await page.goto("/");

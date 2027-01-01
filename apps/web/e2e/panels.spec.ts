@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { gotoTab, loginViaUI } from "./helpers";
+import { gotoTab, loginViaUI, randomTestIp } from "./helpers";
 
-test.use({ extraHTTPHeaders: { "X-Forwarded-For": "198.51.100.11" } });
+test.use({ extraHTTPHeaders: { "X-Forwarded-For": randomTestIp() } });
 
 test("tab Laporan, Second Brain, dan navigasi mobile ter-render", async ({ page }) => {
   await loginViaUI(page);

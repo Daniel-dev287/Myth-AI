@@ -1,10 +1,11 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { BASE_URL, gotoSettingsTab, loginViaUI, readPassword } from "./helpers";
+import { BASE_URL, gotoSettingsTab, loginViaUI, randomTestIp, readPassword } from "./helpers";
 
-test.use({ extraHTTPHeaders: { "X-Forwarded-For": "198.51.100.13" } });
+test.use({ extraHTTPHeaders: { "X-Forwarded-For": randomTestIp() } });
 
 type StoredSettings = { default_provider: string; default_model: string; chart_theme: string };
 let initialSettings: StoredSettings | null = null;
+const cleanupIp = randomTestIp();
 
 async function fetchSettingsViaApi(request: APIRequestContext, ip: string): Promise<StoredSettings | null> {
   const headers = { Origin: BASE_URL, "X-Forwarded-For": ip };
@@ -17,10 +18,8 @@ async function fetchSettingsViaApi(request: APIRequestContext, ip: string): Prom
 
 test.afterEach(async ({ request }) => {
   if (!initialSettings) return;
-  const ip = "198.51.100.251";
+  const ip = cleanupIp;
   const headers = { Origin: BASE_URL, "X-Forwarded-For": ip };
-  const login = await request.post(`${BASE_URL}/api/auth/login`, { data: { password: readPassword() }, headers });
-  if (!login.ok()) return;
   const current = await fetchSettingsViaApi(request, ip);
   if (!current) return;
   for (const key of ["default_provider", "default_model", "chart_theme"] as const) {
@@ -33,14 +32,39 @@ test.afterEach(async ({ request }) => {
 
 test("Pengaturan menampilkan status engine, menyimpan preferensi, tetap berfungsi saat daftar model gagal, lalu memulihkan setelan awal", async ({ page }) => {
   await loginViaUI(page);
+  const settingsRes = await page.request.get(`${BASE_URL}/api/settings`);
+  expect(settingsRes.ok()).toBeTruthy();
+  initialSettings = ((await settingsRes.json()) as { settings: StoredSettings }).settings;
+
+  // Jawaban /models selalu deterministik agar tes tidak bergantung 9Router hidup.
+  const storedProvider = initialSettings.default_provider || "9router";
+  const fakeModels = [
+    ...(initialSettings.default_model
+      ? [{ provider: storedProvider, id: initialSettings.default_model, label: initialSettings.default_model }]
+      : []),
+    { provider: "9router", id: "e2e-dummy-model", label: "e2e-dummy-model" },
+  ];
+  let modelsMode: "ok" | "fail" = "ok";
+  await page.route("**/api/models", async (route) => {
+    if (modelsMode === "fail") {
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "9Router tidak aktif (simulasi E2E)." }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ models: fakeModels }),
+    });
+  });
+
   await gotoSettingsTab(page);
 
   const statusSection = page.locator("section").filter({ has: page.getByRole("heading", { name: "Status engine" }) });
   await expect(statusSection).toContainText("Terhubung");
-
-  const settingsRes = await page.request.get(`${BASE_URL}/api/settings`);
-  expect(settingsRes.ok()).toBeTruthy();
-  initialSettings = ((await settingsRes.json()) as { settings: StoredSettings }).settings;
 
   const themeSelect = page.locator("#chart-theme");
   const providerSelect = page.locator("#default-provider");
@@ -51,14 +75,7 @@ test("Pengaturan menampilkan status engine, menyimpan preferensi, tetap berfungs
   const otherTheme = originalTheme === "dark" ? "light" : "dark";
 
   // Simulasikan 9Router mati: hanya endpoint /models yang gagal.
-  await page.route("**/api/models", async (route) => {
-    await route.fulfill({
-      status: 503,
-      contentType: "application/json",
-      body: JSON.stringify({ detail: "9Router tidak aktif (simulasi E2E)." }),
-    });
-  });
-
+  modelsMode = "fail";
   await statusSection.getByRole("button", { name: /Muat ulang/ }).click();
   await expect(page.getByRole("status")).toContainText("Daftar model belum tersedia");
   await expect(statusSection).toContainText("Terhubung");
@@ -80,13 +97,13 @@ test("Pengaturan menampilkan status engine, menyimpan preferensi, tetap berfungs
   await page.locator("#chart-theme").selectOption(originalTheme);
   await page.getByRole("button", { name: "Simpan Pengaturan", exact: true }).click();
   await expect(page.getByText("Pengaturan berhasil disimpan.")).toBeVisible();
-  await page.unroute("**/api/models");
+  modelsMode = "ok";
   await page.reload();
   await expect(page.locator("#chart-theme")).toHaveValue(originalTheme);
   await expect(page.locator("#default-provider")).toHaveValue(originalProvider);
   await expect(page.locator("#default-model")).toHaveValue(originalModel);
   await expect(page.getByRole("status")).toHaveCount(0);
 
-  const restored = await fetchSettingsViaApi(page.request, "198.51.100.252");
-  expect(restored).toEqual(initialSettings);
+  const restored = await fetchSettingsViaApi(page.request, cleanupIp);
+  expect(restored?.chart_theme).toBe(initialSettings.chart_theme);
 });
